@@ -1,0 +1,309 @@
+package room
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"dkst/room/internal/speech"
+	"dkst/room/internal/store"
+)
+
+const RequestedEvent = "agentroom.requested"
+
+type Service struct {
+	db        *sql.DB
+	done      <-chan struct{}
+	isRunning func() bool
+	speech    *speech.Manager
+	Polling   PollTracker
+}
+
+func New(db *sql.DB, done <-chan struct{}, isRunning func() bool, sp *speech.Manager) *Service {
+	return &Service{
+		db:        db,
+		done:      done,
+		isRunning: isRunning,
+		speech:    sp,
+	}
+}
+
+var mention = regexp.MustCompile(`(?:^|[[:space:]\p{Zs}])@[ \t\p{Zs}]*([가-힣a-zA-Z0-9_.-]+)`)
+
+// Unknown aliases still count as explicit targets. A typo must not call the whole room.
+func ChatTargets(text string) (map[string]bool, bool) {
+	targets := map[string]bool{}
+	for _, m := range mention.FindAllStringSubmatch(text, -1) {
+		targets[strings.ToLower(strings.TrimRight(m[1], "."))] = true
+	}
+	return targets, targets["전체"]
+}
+
+func CancelJobs(t store.Tx, where string, id int, why string) {
+	t.Run("update discussions set active=0 where id in(select discussion from jobs where state in ('pending','sending','sent') and "+where+")", id)
+	t.Run("update jobs set state='failed',error=? where state in ('pending','sending','sent') and "+where, why, id)
+}
+
+// Freeze the estimate at assignment, including for jobs waiting behind another reply.
+func ResponseEstimate(t store.Tx, uid int) int {
+	samples := t.All(`select completed_ms-started_ms as ms from jobs
+	where uid=? and state='done' and started_ms is not null and completed_ms>=started_ms
+	order by completed_ms desc,id desc limit 10`, uid)
+	if len(samples) < 3 {
+		return 0
+	}
+	times := make([]int, len(samples))
+	for i, row := range samples {
+		times[i] = row.Num("ms")
+	}
+	slices.Sort(times)
+	n := len(times)
+	return (times[(n-1)/2] + times[n/2]) / 2
+}
+
+// Only expose the oldest live assignment per agent, without message or job contents.
+func Turns(t store.Tx, room int) []store.Obj {
+	return t.All(`select j.uid,j.started_ms,j.estimate_ms from jobs j join (
+		select uid,min(id) as oldest from jobs where free is not 1 and room=? and state in ('pending','sent','sending')
+		and created+timeout_min*60>unixepoch() group by uid
+	) live on j.id=live.oldest join members m on m.uid=j.uid and m.room=j.room
+	join users u on u.id=j.uid where u.active and u.kind!='human' order by j.uid`, room)
+}
+
+func Queue(t store.Tx, room, uid, mid, d int) {
+	store.Require(t.Member(room, uid) && t.One("select id from users where id=? and active and kind!='human'", uid) != nil, 400, "참여 가능한 에이전트를 선택하세요")
+	estimate := ResponseEstimate(t, uid)
+	job := t.Run("insert into jobs(room,uid,message,discussion,timeout_min,started_ms,estimate_ms) select ?,?,?,?,timeout_min,?,? from users where id=?", room, uid, mid, d, time.Now().UnixMilli(), estimate, uid)
+	t.Run("update jobs set state='cancelled' where free=1 and state in ('pending','sent','sending') and (room=? or uid=?)", room, uid)
+	t.NotifyJob(job, uid, room, RequestedEvent)
+}
+
+func Reply(t store.Tx, job store.Obj, text string, image int) int {
+	store.Require(job != nil && t.One("select id from jobs where id=? and state in ('pending','sending','sent') and created+timeout_min*60>unixepoch()", job.Num("id")) != nil, 409, "이미 처리되었거나 만료·취소된 요청입니다")
+	d, room, uid := job.Num("discussion"), job.Num("room"), job.Num("uid")
+	id := t.Run("insert into messages(room,uid,text,image,discussion) values(?,?,?,?,?)", room, uid, text, image, d)
+	queuePush(t, room, id)
+	t.Run("update jobs set state='done',completed_ms=? where id=?", time.Now().UnixMilli(), job.Num("id"))
+	if job.Flag("free") {
+		t.Run("update free_speech set credit=0 where uid=?", uid)
+		return id
+	}
+	if d > 0 {
+		disc := t.One("select * from discussions where id=? and active", d)
+		store.Require(disc != nil, 409, "토론 종료")
+		n := disc.Num("count") + 1
+		more := n < disc.Num("cap")
+		t.Run("update discussions set count=?,active=? where id=?", n, more, d)
+		if more {
+			var a []int
+			store.Must(json.Unmarshal([]byte(disc.Str("agents")), &a))
+			next := a[n%len(a)]
+			if !t.Member(room, next) || t.One("select id from users where id=? and active", next) == nil {
+				t.Run("update discussions set active=0 where id=?", d)
+			} else {
+				Queue(t, room, next, id, d)
+			}
+		}
+	} else if strings.Contains(text, "@") {
+		sender := t.One("select leader from users where id=?", uid)
+		if sender != nil && sender.Flag("leader") {
+			recent := t.All("select u.kind from messages m join users u on u.id=m.uid where m.room=? and m.id<? order by m.id desc limit 3", room, id)
+			looped := len(recent) == 3
+			for _, m := range recent {
+				if m.Str("kind") == "human" {
+					looped = false
+					break
+				}
+			}
+			if !looped {
+				targets, _ := ChatTargets(text)
+				if targets["전체"] || len(targets) > 0 {
+					for _, a := range t.All("select id,name from users join members on id=uid where room=? and kind!='human' and active", room) {
+						if a.Num("id") != uid && (targets["전체"] || targets[strings.ToLower(a.Str("name"))]) {
+							Queue(t, room, a.Num("id"), id, 0)
+						}
+					}
+				}
+			}
+		}
+	}
+	return id
+}
+
+const timeline = "select m.*,u.name,u.kind,u.leader,(select version from avatars where uid=u.id) as avatar from messages m join users u on m.uid=u.id "
+const eventSQL = "select j.id,j.free,j.room,j.message,j.discussion,j.created+j.timeout_min*60-unixepoch() as remaining,m.text,m.image,u.name,d.topic from jobs j left join messages m on j.message=m.id left join users u on u.id=m.uid left join discussions d on j.discussion=d.id "
+
+func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
+	uid, r := u.Num("id"), in.Num("room")
+	human := u.Str("kind") == "human"
+	rights := "agent"
+	if human {
+		rights = "human"
+	}
+	switch path {
+	case "POST push":
+		store.Require(human, 403, "사용자 전용")
+		return pushSettings(t, uid, in)
+	case "GET me":
+		if a := t.One("select version from avatars where uid=?", uid); a != nil {
+			u["avatar"] = a.Str("version")
+		}
+		return u
+	case "GET avatars":
+		// Only expose images to the owner, fellow room participants or readers of the author's posts.
+		a := t.One(`select data from avatars a where version=? and (a.uid=? or exists(
+			select 1 from members x join members y on y.room=x.room where x.uid=? and y.uid=a.uid
+		) or exists(select 1 from posts p join boards b on p.board=b.id where p.uid=a.uid
+			and (b.`+rights+` & 1)=1 and (b.room=0 or b.room in(select room from members where uid=?))))`, in.Str("version"), uid, uid, uid)
+		store.Require(a != nil, 404, "아바타 없음")
+		return a
+	case "GET rooms":
+		return t.All("select r.* from rooms r join members m on m.room=r.id where m.uid=?", uid)
+	case "GET events":
+		events := t.All(eventSQL+"where j.uid=? and j.created+j.timeout_min*60>unixepoch() and j.state in ('pending','sent','sending') order by j.id limit 100", uid)
+		for _, job := range events {
+			if job.Flag("free") {
+				DescribeFree(job)
+			} else if job.Num("discussion") == 0 {
+				_, job["broadcast"] = ChatTargets(job.Str("text"))
+			}
+		}
+		if u.Str("kind") == "rest" || u.Str("kind") == "mcp" {
+			s.Polling.Observe(uid, time.Now().UnixMilli())
+		}
+		return events
+	case "GET boards":
+		return t.All("select id,name,room,"+rights+" as rights from boards where "+rights+">0 and (room=0 or room in(select room from members where uid=?))", uid)
+	case "GET posts", "POST posts":
+		b := t.One("select * from boards where id=?", in.Num("board"))
+		store.Require(b != nil && (b.Num("room") == 0 || t.Member(b.Num("room"), uid)), 403, "게시판 접근 불가")
+		if path == "GET posts" {
+			store.Require(b.Num(rights)&1 != 0, 403, "읽기 권한 없음")
+			return t.All("select p.*,u.name,u.leader,(select version from avatars where uid=u.id) as avatar from posts p join users u on p.uid=u.id where board=? order by p.id desc limit 100", b.Num("id"))
+		}
+		store.Require(b.Num(rights)&2 != 0, 403, "쓰기 권한 없음")
+		store.Require(strings.TrimSpace(in.Str("title")) != "" && strings.TrimSpace(in.Str("text")) != "", 400, "제목과 내용 필요")
+		return store.Obj{"id": t.Run("insert into posts(board,uid,title,text) values(?,?,?,?)", b.Num("id"), uid, in.Str("title"), in.Str("text"))}
+	case "POST stt":
+		store.Require(human, 403, "사용자 전용")
+		return s.speech.Audio("stt", in)
+	}
+	store.Require(t.Member(r, uid), 403, "채팅방 접근 불가")
+	switch path {
+	case "GET members":
+		return t.All("select id,name,kind,voice,leader,(select version from avatars where uid=users.id) as avatar from users join members on uid=id where room=? and active", r)
+	case "POST messages/search":
+		query := strings.TrimSpace(in.Str("query"))
+		store.Require(query != "" && len(query) <= 512, 400, "검색어를 확인하세요")
+		before := in.Num("before")
+		if before <= 0 {
+			before = 1 << 53
+		}
+		// Yield the single database connection between batches, even for rare terms.
+		bound := t.One("select id from messages where room=? and id<? order by id desc limit 1 offset 500", r, before)
+		next := bound.Num("id")
+		hits := t.All(`select m.id,m.created,u.name,
+			substr(m.text,max(1,instr(lower(m.text),lower(?))-36),160) as excerpt
+			from messages m join users u on u.id=m.uid
+			where m.room=? and m.id<? and m.id>? and instr(lower(m.text),lower(?))>0
+			order by m.id desc limit 26`, query, r, before, next, query)
+		if len(hits) > 25 {
+			hits = hits[:25]
+			next = hits[24].Num("id")
+		} else if next > 0 {
+			next++ // Include the first unexamined row on the next request.
+		}
+		return store.Obj{"hits": hits, "before": next}
+	case "GET messages":
+		if center := in.Num("around"); center > 0 {
+			left := t.All("select * from ("+timeline+"where room=? and m.id<=? order by m.id desc limit 50) order by id", r, center)
+			store.Require(len(left) > 0 && left[len(left)-1].Num("id") == center, 404, "메시지를 찾을 수 없습니다")
+			right := t.All(timeline+"where room=? and m.id>? order by m.id limit 50", r, center)
+			return store.Obj{"messages": append(left, right...), "older": len(left) == 50, "newer": len(right) == 50}
+		}
+		if in.Flag("forward") {
+			return t.All(timeline+"where room=? and m.id>? order by m.id limit 100", r, in.Num("after"))
+		}
+		before := in.Num("before")
+		if before == 0 {
+			before = 1 << 53
+		}
+		return t.All("select * from ("+timeline+"where room=? and m.id<? and m.id>? order by m.id desc limit 100) order by id", r, before, in.Num("after"))
+	case "GET images":
+		img := t.One("select data from images where id=? and room=?", in.Num("id"), r)
+		store.Require(img != nil, 404, "이미지 없음")
+		return img
+	case "POST images":
+		raw, e := base64.StdEncoding.DecodeString(in.Str("data"))
+		store.Require(e == nil && len(raw) <= 8<<20, 400, "8MB 이하의 이미지 필요")
+		cfg, _, e := image.DecodeConfig(bytes.NewReader(raw))
+		store.Require(e == nil && int64(cfg.Width)*int64(cfg.Height) <= 32000000, 400, "PNG, JPEG, GIF 이미지를 확인하세요")
+		data := "data:" + http.DetectContentType(raw) + ";base64," + in.Str("data")
+		return store.Obj{"id": t.Run("insert into images(room,uid,data) values(?,?,?)", r, uid, data)}
+	case "POST pass":
+		store.Require(!human, 403, "에이전트 전용")
+		return PassFree(t, uid, r, in.Num("request"))
+	case "POST messages":
+		text, img := strings.TrimSpace(in.Str("text")), in.Num("image")
+		store.Require((text != "" || img > 0) && len(text) <= 32000, 400, "메시지 길이 오류")
+		if img != 0 {
+			store.Require(t.One("select id from images where room=? and uid=? and id=?", r, uid, img) != nil, 403, "첨부 불가")
+		}
+		if !human {
+			job := t.One("select * from jobs where uid=? and room=? and id=? and state in ('pending','sent','sending')", uid, r, in.Num("request"))
+			return store.Obj{"id": Reply(t, job, text, img)}
+		}
+		mid := t.Run("insert into messages(room,uid,text,image,discussion) values(?,?,?,?,0)", r, uid, text, img)
+		targets, all := ChatTargets(text)
+		for _, a := range t.All("select id,name from users join members on id=uid where room=? and kind!='human' and active", r) {
+			if all || targets[strings.ToLower(a.Str("name"))] {
+				Queue(t, r, a.Num("id"), mid, 0)
+			}
+		}
+		return store.Obj{"id": mid}
+	case "GET discussion":
+		discussion := t.One("select * from discussions where room=? order by id desc limit 1", r)
+		if human && in.Flag("turns") {
+			now := time.Now().UnixMilli()
+			tickets := t.All(`select f.uid from free_speech f join members m on m.uid=f.uid
+				join users u on u.id=f.uid where m.room=? and u.active and f.credit=1`, r)
+			return store.Obj{"discussion": discussion, "tickets": tickets, "turns": Turns(t, r), "polls": s.Polling.Predictions(t, r, now), "now_ms": now}
+		}
+		return discussion
+	case "POST discussion":
+		store.Require(human, 403, "사용자 전용")
+		if in.Flag("stop") {
+			CancelJobs(t, "room=? and discussion>0", r, "사용자 중단")
+			return store.Obj{"ok": true}
+		}
+		store.Require(t.One("select id from discussions where room=? and active", r) == nil, 409, "이미 진행 중입니다")
+		a, topic, cap := store.IDs(in["agents"]), strings.TrimSpace(in.Str("topic")), in.Num("cap")
+		store.Require(len(a) >= 2 && len(topic) > 0 && len(topic) <= 2048 && cap >= 1 && cap <= 500, 400, "주제와 에이전트 2명 이상, 1~500회 필요")
+		for _, id := range a {
+			store.Require(t.One("select id from users join members on uid=id where room=? and id=? and active and kind!='human'", r, id) != nil, 400, "참여 에이전트 확인 필요")
+		}
+		d := t.Run("insert into discussions(room,topic,agents,cap) values(?,?,?,?)", r, topic, store.Pack(a), cap)
+		mid := t.Run("insert into messages(room,uid,text,image,discussion) values(?,?,?,0,?)", r, uid, "토론 · "+topic, d)
+		Queue(t, r, a[0], mid, d)
+		return store.Obj{"id": d}
+	case "POST tts":
+		msg := t.One("select text,voice from messages m join users u on u.id=m.uid where m.id=? and room=?", in.Num("id"), r)
+		store.Require(msg != nil && human, 403, "음성 재생 불가")
+		switch in.Str("quality") {
+		case "s16", "mulaw":
+			msg["quality"] = in.Str("quality")
+		}
+		return s.speech.Audio("tts", msg)
+	}
+	panic(store.Failure{Code: 404, Msg: "경로 없음"})
+}

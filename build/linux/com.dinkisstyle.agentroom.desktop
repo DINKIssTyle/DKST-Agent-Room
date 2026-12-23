@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=DKST Agent Room
+Exec=dkst-room-linux
+Icon=com.dinkisstyle.agentroom
+StartupWMClass=com.dinkisstyle.agentroom
+Categories=Network;Chat;
+Terminal=false

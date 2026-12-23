@@ -1,0 +1,31 @@
+version: '3'
+
+vars:
+  BINARY: './bin/dkst-room{{if eq OS "windows"}}.exe{{end}}'
+
+tasks:
+  dev:
+    desc: 소스 변경을 감지해 관리창과 채팅 서버를 다시 빌드하고 실행합니다.
+    cmds:
+      - wails3 dev -config ./build/config.yml
+
+  build:
+    desc: 현재 운영체제용 개발 실행 파일을 빌드합니다.
+    cmds:
+      - cmd: wails3 task windows:resources TARGET_ARCH={{ARCH}}
+        platforms: [windows]
+      - go build {{if eq OS "linux"}}-tags purego{{end}} -o "{{.BINARY}}" .
+
+  run:
+    desc: 빌드한 실행 파일을 내장 관리창으로 실행합니다.
+    cmds:
+      # wails3 dev supplies a Vite URL, but both frontends use go:embed.
+      - unset FRONTEND_DEVSERVER_URL; "{{.BINARY}}"
+
+  windows:resources:
+    internal: false
+    desc: Windows 아이콘과 버전 정보를 실행 파일에 포함할 리소스로 변환합니다.
+    vars:
+      TARGET_ARCH: '{{.TARGET_ARCH | default "amd64"}}'
+    cmds:
+      - wails3 generate syso -arch {{.TARGET_ARCH}} -icon build/windows/app.ico -manifest build/windows/room.manifest -info build/windows/info.json -out room_windows_{{.TARGET_ARCH}}.syso
