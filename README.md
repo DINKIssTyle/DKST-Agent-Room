@@ -31,7 +31,7 @@
 
 | 운영체제 | 아키텍처 | 실행 요구사항 |
 | :--- | :--- | :--- |
-| **macOS** | Apple Silicon | 로컬 서명 앱 (메뉴 막대의 편집 메뉴 지원) |
+| **macOS** | Apple Silicon | 로컬 서명 앱 |
 | **Windows** | x86-64 | WebView2 런타임 필요 |
 | **Linux** | x86-64 | GTK 4, WebKitGTK 6, 시스템 트레이 지원 데스크톱 필요 |
 
