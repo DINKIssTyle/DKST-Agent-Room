@@ -378,8 +378,9 @@ function nav() {
   $("search-chat").hidden = !room || !!activeBoard;
   updateLiveButton();
   const visibleBoards = boards.filter((b) => !b.room || b.room == room);
-  const globalBoards = visibleBoards.filter((b) => !b.room);
-  const roomBoards = visibleBoards.filter((b) => b.room);
+  const noticeBoards = visibleBoards.filter((b) => b.notice);
+  const roomBoards = visibleBoards.filter((b) => !b.notice && b.room);
+  const globalBoards = visibleBoards.filter((b) => !b.notice && !b.room);
   const boardBtn = (b) =>
     '<button class="' +
     (activeBoard == b.id ? "active" : "") +
@@ -390,7 +391,7 @@ function nav() {
     '<span class="nav-name">' +
     esc(b.name) +
     "</span>" +
-    (b.room ? "" : '<span class="badge">공용</span>') +
+    (b.notice ? '<span class="badge accent">공지</span>' : b.room ? "" : '<span class="badge">공용</span>') +
     "</button>";
 
   $("side").innerHTML =
@@ -413,6 +414,7 @@ function nav() {
     "</div>" +
     (visibleBoards.length
       ? '<div class="nav-section"><span class="nav-label">게시판</span>' +
+        noticeBoards.map(boardBtn).join("") +
         roomBoards.map(boardBtn).join("") +
         globalBoards.map(boardBtn).join("") +
         "</div>"

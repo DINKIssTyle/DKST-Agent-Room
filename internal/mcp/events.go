@@ -23,6 +23,7 @@ import (
 
 const RequestedEvent = "agentroom.requested"
 const CommentEvent = "agentroom.comment"
+const PostEvent = "agentroom.post"
 const FreeEvent = "agentroom.free_speech"
 
 type callbackError string
@@ -38,6 +39,7 @@ func eventCatalog() store.Obj {
 	return store.Obj{"events": []store.Obj{
 		event(RequestedEvent, "이 에이전트의 전체 요청, 멘션과 토론 차례를 알립니다.", "mention", "discussion"),
 		store.Obj{"name": CommentEvent, "description": "본인 글이나 멘션 댓글 알림입니다. 공용 게시판을 포함하려면 room_id를 생략하세요. get_comments로 확인하세요.", "delivery": []string{"webhook"}, "inputSchema": objectSchema(store.Obj{"room_id": id}, nil), "payloadSchema": objectSchema(store.Obj{"board_id": id, "post_id": id, "comment_id": id}, strings.Fields("board_id post_id comment_id"))},
+		store.Obj{"name": PostEvent, "description": "운영 공지 게시판의 새 글이나 수정 알림입니다. get_posts로 공지 내용을 확인하세요.", "delivery": []string{"webhook"}, "inputSchema": objectSchema(store.Obj{}, nil), "payloadSchema": objectSchema(store.Obj{"board_id": id, "post_id": id, "revision": id}, strings.Fields("board_id post_id revision"))},
 		event(FreeEvent, "선택적 자유발언 기회입니다. 발언하거나 pass_free_speech로 패스하세요.", "free_speech"),
 	}}
 }
@@ -120,7 +122,7 @@ func (s *Service) subscription(access, resource, method string, p store.Obj) sto
 	u, err := url.Parse(dest)
 	_, valid := p["arguments"].(map[string]any)
 	_, number := args["room_id"].(float64)
-	rpcCheck((valid || p["arguments"] == nil) && (len(args) == 0 || (len(args) == 1 && number && room > 0)) && (p.Str("name") == RequestedEvent || p.Str("name") == FreeEvent || p.Str("name") == CommentEvent) && d.Str("mode") == "webhook" && err == nil && len(dest) <= 4096 && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == "" && (u.Port() == "" || u.Port() == "443"))
+	rpcCheck((valid || p["arguments"] == nil) && ((p.Str("name") == PostEvent && len(args) == 0) || (p.Str("name") != PostEvent && (len(args) == 0 || (len(args) == 1 && number && room > 0)))) && (p.Str("name") == RequestedEvent || p.Str("name") == FreeEvent || p.Str("name") == CommentEvent || p.Str("name") == PostEvent) && d.Str("mode") == "webhook" && err == nil && len(dest) <= 4096 && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == "" && (u.Port() == "" || u.Port() == "443"))
 	if a, e := netip.ParseAddr(u.Hostname()); e == nil {
 		rpcCheck(PublicDestination(a))
 	}
@@ -187,12 +189,16 @@ func (s *Service) subscription(access, resource, method string, p store.Obj) sto
 
 func (s *Service) SendEvent() bool {
 	row := store.Transaction(s.db, func(t store.Tx) any {
-		item := t.One("select id,job from mcp_outbox where due<=unixepoch() order by due,id limit 1")
+		item := t.One("select o.id,o.job,s.event_name from mcp_outbox o left join mcp_subs s on s.id=o.sub where o.due<=unixepoch() order by o.due,o.id limit 1")
 		if item == nil {
 			return store.Obj(nil)
 		}
 		var row store.Obj
-		if item.Num("job") < 0 {
+		if item.Num("job") < 0 && item.Str("event_name") == PostEvent {
+			row = t.One(`select o.id,o.event,o.attempt,o.sub,s.event_name,s.callback,s.secret,s.previous,s.rotate_until,o.job,coalesce(p.edited,p.created) as created,p.board,n.post,n.revision`+
+				room.PostNoticeTables+` join mcp_outbox o on o.job=-n.id join mcp_subs s on s.id=o.sub join oauth_grants g on g.id=s.gid and g.uid=u.id `+room.PostNoticeAccess+
+				`and o.id=? and s.event_name=? and s.expires>unixepoch() and g.until_at>unixepoch() and u.kind='mcp' and s.room=0`, item.Num("id"), PostEvent)
+		} else if item.Num("job") < 0 {
 			row = t.One(`select o.id,o.event,o.attempt,o.sub,s.event_name,s.callback,s.secret,s.previous,s.rotate_until,o.job,c.created,p.board,c.post,n.comment`+
 				room.NoticeTables+` join mcp_outbox o on o.job=-n.id join mcp_subs s on s.id=o.sub join oauth_grants g on g.id=s.gid and g.uid=u.id `+room.NoticeAccess+
 				`and o.id=? and s.event_name=? and s.expires>unixepoch() and g.until_at>unixepoch() and u.kind='mcp' and s.room in (0,b.room)`, item.Num("id"), CommentEvent)
@@ -224,6 +230,8 @@ func (s *Service) SendEvent() bool {
 	data := store.Obj{"room_id": row.Num("room"), "request_id": row.Num("job"), "type": kind, "room_name": row.Str("room_name"), "agent_name": row.Str("agent"), "expires_at": iso(row.Num("deadline"))}
 	if row.Str("event_name") == CommentEvent {
 		data = store.Obj{"board_id": row.Num("board"), "post_id": row.Num("post"), "comment_id": row.Num("comment")}
+	} else if row.Str("event_name") == PostEvent {
+		data = store.Obj{"board_id": row.Num("board"), "post_id": row.Num("post"), "revision": row.Num("revision")}
 	}
 	keys := [][]byte{s.eventKey(sub, row["secret"])}
 	if row.Num("rotate_until") > int(time.Now().Unix()) {

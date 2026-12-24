@@ -1,10 +1,13 @@
 package room
 
 import (
+	"fmt"
 	"strings"
 
 	"dkst/room/internal/store"
 )
+
+const PostEvent = "agentroom.post"
 
 // Board is shared by the public API, MCP and the local management window.
 // Only the desktop router supplies admin=true. Never infer it from request fields.
@@ -35,6 +38,7 @@ func Board(t store.Tx, user store.Obj, path string, in store.Obj, admin bool) an
 		if path == "POST posts" {
 			id := t.Run("insert into posts(id,board,uid,title,text) values(?,?,?,?,?)", t.NextID("posts"), board, uid, in.Str("title"), in.Str("text"))
 			queuePost(t, board, id)
+			notifyNoticePost(t, b, id, 1, uid)
 			return store.Obj{"id": id}
 		}
 	}
@@ -53,8 +57,10 @@ func Board(t store.Tx, user store.Obj, path string, in store.Obj, admin bool) an
 	if path == "POST posts/edit" {
 		store.Require(admin || p.Num("uid") == uid, 403, "작성자만 수정할 수 있습니다.")
 		checkRevision(p, in)
-		t.Run("update posts set title=?,text=?,edited=unixepoch(),activity=unixepoch(),revision=revision+1 where id=?", in.Str("title"), in.Str("text"), post)
-		return store.Obj{"id": post, "revision": p.Num("revision") + 1}
+		rev := p.Num("revision") + 1
+		t.Run("update posts set title=?,text=?,edited=unixepoch(),activity=unixepoch(),revision=? where id=?", in.Str("title"), in.Str("text"), rev, post)
+		notifyNoticePost(t, b, post, rev, uid)
+		return store.Obj{"id": post, "revision": rev}
 	}
 	if path == "GET comments" {
 		return t.All(`select c.*,case when c.deleted=0 then u.name else '' end as name from comments c join users u on u.id=c.uid
@@ -120,4 +126,41 @@ func Notices(t store.Tx, uid, after int, recent bool) []store.Obj {
 		order = "desc"
 	}
 	return t.All("select n.id,b.room,p.board,c.post,n.comment,c.created,p.title"+NoticeTables+NoticeAccess+"and u.id=? and n.id>? order by n.id "+order+" limit 100", uid, after)
+}
+
+func notifyNoticePost(t store.Tx, b store.Obj, post, revision, author int) {
+	if !b.Flag("notice") || b.Num("agent")&1 == 0 {
+		return
+	}
+	for _, a := range t.All("select id,kind from users where active and kind not in ('human','deleted') and id<>?", author) {
+		notice := t.Run("insert into post_notices(recipient,post,revision,due) values(?,?,?,case when ? then unixepoch() end)", a.Num("id"), post, revision, a.Str("kind") == "webhook")
+		if a.Str("kind") == "mcp" {
+			t.NotifyJob(-notice, a.Num("id"), 0, PostEvent)
+		}
+	}
+}
+
+const PostNoticeTables = ` from post_notices n join posts p on p.id=n.post
+ join boards b on b.id=p.board join users u on u.id=n.recipient
+`
+const PostNoticeAccess = ` where b.notice=1 and u.active and u.kind not in ('human','deleted') and (b.agent & 1)=1 `
+
+func PostNotices(t store.Tx, uid, after int, recent bool) []store.Obj {
+	order := "asc"
+	if recent {
+		order = "desc"
+	}
+	return t.All("select n.id,p.board,n.post,n.revision,coalesce(p.edited,p.created) as updated_at,p.title"+PostNoticeTables+PostNoticeAccess+"and u.id=? and n.id>? order by n.id "+order+" limit 100", uid, after)
+}
+
+func NoticeSummary(t store.Tx) store.Obj {
+	b := t.One(`select b.id,count(p.id) as count,coalesce(max(p.id),0) as latest_post,
+		coalesce(sum(p.revision),0) as rev_sum,coalesce(max(coalesce(p.edited,p.created)),0) as updated_at
+		from boards b left join posts p on p.board=b.id
+		where b.notice=1 and (b.agent & 1)=1 group by b.id order by b.id limit 1`)
+	if b == nil || b.Num("count") == 0 {
+		return nil
+	}
+	rev := fmt.Sprintf("%d:%d:%d:%d", b.Num("latest_post"), b.Num("count"), b.Num("rev_sum"), b.Num("updated_at"))
+	return store.Obj{"board": b.Num("id"), "latest_post": b.Num("latest_post"), "updated_at": b.Num("updated_at"), "revision": rev}
 }

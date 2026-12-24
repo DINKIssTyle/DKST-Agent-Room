@@ -121,7 +121,7 @@ func (s *Server) manage(t store.Tx, p string, in store.Obj) any {
 		mcpState["recent"] = recent
 		mcpState["registrations"] = registrations
 		mcpState["tunnel"] = s.MCP.TunnelStatus(t)
-		return store.Obj{"retention": t.One("select * from retention"), "mcp": mcpState, "serverLogs": serverLogs, "database": filepath.Join(s.Dir, "room.db"), "voices": s.Speech.VoiceList(), "pushDevices": devices, "running": running, "status": status, "config": t.One("select * from config"), "users": t.All("select f.rate as free_rate,f.credit as free_credit, setup.app,setup.contacted,setup.replied,id,name,kind,timeout_min,voice,(select version from avatars where uid=users.id) as avatar,url,model,prompt,history,budget,vision,active,leader,hash is not null as issued,exists(select 1 from key_copies where uid=users.id) as copyable from users left join free_speech f on f.uid=users.id left join participant_setup setup on setup.uid=users.id where kind!='deleted'"), "rooms": t.All("select * from rooms"), "members": t.All("select * from members"), "boards": t.All("select * from boards"), "speech": s.Speech.Status(), "errors": t.All("select j.id,u.name,j.error from jobs j join users u on u.id=j.uid where state='failed' and j.error<>'' and u.kind!='deleted' order by j.id desc limit 6")}
+		return store.Obj{"retention": t.One("select * from retention"), "mcp": mcpState, "serverLogs": serverLogs, "database": filepath.Join(s.Dir, "room.db"), "voices": s.Speech.VoiceList(), "pushDevices": devices, "running": running, "status": status, "config": t.One("select * from config"), "users": t.All("select f.rate as free_rate,f.credit as free_credit, setup.app,setup.contacted,setup.replied,id,name,kind,timeout_min,voice,(select version from avatars where uid=users.id) as avatar,url,model,prompt,history,budget,vision,active,leader,hash is not null as issued,exists(select 1 from key_copies where uid=users.id) as copyable from users left join free_speech f on f.uid=users.id left join participant_setup setup on setup.uid=users.id where kind!='deleted'"), "rooms": t.All("select * from rooms"), "members": t.All("select * from members"), "boards": t.All("select * from boards order by notice desc,room,id"), "speech": s.Speech.Status(), "errors": t.All("select j.id,u.name,j.error from jobs j join users u on u.id=j.uid where state='failed' and j.error<>'' and u.kind!='deleted' order by j.id desc limit 6")}
 	case "listen":
 		base := ""
 		if in.Str("proxy") == "1" {
@@ -248,8 +248,25 @@ func (s *Server) manage(t store.Tx, p string, in store.Obj) any {
 			store.Require(r == 0 || t.One("select id from rooms where id=?", r) != nil, 400, "방 없음")
 			t.Run("insert into boards(room,name,human,agent) values(?,?,?,?)", r, name, h, a)
 		} else {
+			existing := t.One("select notice from boards where id=?", id)
+			store.Require(existing != nil, 404, "게시판 없음")
+			if existing.Flag("notice") {
+				store.Require(a&1 == 1, 400, "공지 게시판은 에이전트 읽기 권한이 필요합니다")
+			}
 			t.Run("update boards set name=?,human=?,agent=? where id=?", name, h, a, id)
 		}
+	case "delete-board":
+		b := t.One("select id,notice from boards where id=?", id)
+		store.Require(b != nil, 404, "게시판 없음")
+		store.Require(!b.Flag("notice"), 400, "운영 공지 게시판은 삭제할 수 없습니다")
+		if top := t.One("select max(id) as id from posts where board=?", id); top != nil && top.Num("id") > 0 {
+			t.Run("insert into retained_ids(name,high) values('posts',?) on conflict(name) do update set high=max(high,excluded.high)", top.Num("id"))
+		}
+		t.Run("delete from push_queue where post in (select id from posts where board=?)", id)
+		t.Run("delete from mcp_writes where post in (select id from posts where board=?) or post in (select -id from comments where post in (select id from posts where board=?))", id, id)
+		t.Run("delete from comments where post in (select id from posts where board=?)", id)
+		t.Run("delete from posts where board=?", id)
+		t.Run("delete from boards where id=?", id)
 	default:
 		panic(store.Failure{Code: 404, Msg: "관리 기능 없음"})
 	}

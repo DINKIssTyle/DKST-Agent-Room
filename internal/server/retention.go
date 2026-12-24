@@ -49,7 +49,7 @@ func retentionPlan(t store.Tx, cfg store.Obj, now int64, apply bool) store.Obj {
    or exists(select 1 from discussions where id=m.discussion and active)))`, cutoff("images"))
 	}
 	if cfg.Num("boards") > 0 {
-		t.Run("insert into old_posts select id from posts where coalesce(activity,edited,created)<=?", cutoff("boards"))
+		t.Run("insert into old_posts select p.id from posts p join boards b on b.id=p.board where b.notice=0 and coalesce(p.activity,p.edited,p.created)<=?", cutoff("boards"))
 	}
 	out := store.Obj{"bytes": 0, "logs": 0}
 	for _, q := range []struct{ key, expr, source string }{

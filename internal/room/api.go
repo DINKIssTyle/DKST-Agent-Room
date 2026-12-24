@@ -203,6 +203,7 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 		return t.All("select r.* from rooms r join members m on m.room=r.id where m.uid=?", uid)
 	case "GET events":
 		events := t.All(eventSQL+"where j.uid=? and j.created+j.timeout_min*60>unixepoch() and j.state in ('pending','sent','sending') order by j.id limit 100", uid)
+		notice := NoticeSummary(t)
 		for _, job := range events {
 			if job.Flag("free") {
 				DescribeFree(job)
@@ -211,17 +212,22 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 			} else if job.Num("discussion") == 0 {
 				_, job["broadcast"] = ChatTargets(job.Str("text"))
 			}
+			if notice != nil {
+				job["notice"] = notice
+			}
 		}
 		if u.Str("kind") == "rest" || u.Str("kind") == "mcp" {
 			s.Polling.Observe(uid, time.Now().UnixMilli())
 		}
 		return events
 	case "GET boards":
-		return t.All("select id,name,room,"+rights+" as rights from boards where "+rights+">0 and (room=0 or room in(select room from members where uid=?))", uid)
+		return t.All("select b.id,b.name,b.room,b.notice,b."+rights+" as rights,coalesce((select max(id) from posts where board=b.id),0) as latest_post,coalesce((select max(coalesce(edited,created)) from posts where board=b.id),0) as updated_at from boards b where b."+rights+">0 and (b.room=0 or b.room in(select room from members where uid=?)) order by b.notice desc,b.room,b.id", uid)
 	case "GET posts", "POST posts", "POST posts/edit", "POST posts/delete", "GET comments", "POST comments", "POST comments/edit", "POST comments/delete":
 		return Board(t, u, path, in, false)
 	case "GET comment-notices":
 		return Notices(t, uid, in.Num("after"), in.Flag("recent"))
+	case "GET post-notices":
+		return PostNotices(t, uid, in.Num("after"), in.Flag("recent"))
 	case "POST stt":
 		store.Require(human, 403, "사용자 전용")
 		return s.speech.Audio("stt", in)

@@ -292,6 +292,31 @@ func Open(dir string, schema []byte) *sql.DB {
 		_, e = db.Exec("alter table users add column leader integer not null default 0")
 		Must(e)
 	}
+	var hasNotice int
+	Must(db.QueryRow("select count(*) from pragma_table_info('boards') where name='notice'").Scan(&hasNotice))
+	if hasNotice == 0 {
+		_, e = db.Exec("alter table boards add column notice integer not null default 0")
+		Must(e)
+	}
+	var boardCount int
+	Must(db.QueryRow("select count(*) from boards").Scan(&boardCount))
+	if boardCount == 0 {
+		_, e = db.Exec(`insert into boards(id,room,name,human,agent,notice) values
+			(1,0,'공용 자료실',3,1,0),
+			(2,1,'라운지 게시판',3,3,0),
+			(3,0,'공지사항',3,1,1)`)
+		Must(e)
+	}
+	var noticeCount int
+	Must(db.QueryRow("select count(*) from boards where notice=1").Scan(&noticeCount))
+	if noticeCount == 0 {
+		_, e = db.Exec("insert into boards(room,name,human,agent,notice) values(0,'공지사항',3,1,1)")
+		Must(e)
+	}
+	_, e = db.Exec(`drop trigger if exists remove_comment_events;
+	create trigger remove_comment_events after delete on comment_notices
+	begin delete from mcp_outbox where job=-old.id and sub in (select id from mcp_subs where event_name='agentroom.comment'); end;`)
+	Must(e)
 	// Older jobs lack precise timing. Leave those samples out of predictions.
 	for _, column := range []string{"started_ms", "completed_ms", "estimate_ms", "free"} {
 		var n int

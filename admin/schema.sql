@@ -10,9 +10,7 @@ CREATE TABLE IF NOT EXISTS members(room INTEGER,uid INTEGER,PRIMARY KEY(room,uid
 CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,room INTEGER,uid INTEGER,text TEXT,image INTEGER,created INTEGER DEFAULT(unixepoch()),discussion INTEGER);
 CREATE INDEX IF NOT EXISTS timeline ON messages(room,id);
 CREATE TABLE IF NOT EXISTS images(id INTEGER PRIMARY KEY,room INTEGER,uid INTEGER,data TEXT);
-CREATE TABLE IF NOT EXISTS boards(id INTEGER PRIMARY KEY,room INTEGER,name TEXT,human INTEGER,agent INTEGER);
-INSERT OR IGNORE INTO boards VALUES(1,0,'공용 자료실',3,1);
-INSERT OR IGNORE INTO boards VALUES(2,1,'라운지 게시판',3,3);
+CREATE TABLE IF NOT EXISTS boards(id INTEGER PRIMARY KEY,room INTEGER,name TEXT,human INTEGER,agent INTEGER,notice INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY,board INTEGER,uid INTEGER,title TEXT,text TEXT,created INTEGER DEFAULT(unixepoch()));
 CREATE TABLE IF NOT EXISTS discussions(id INTEGER PRIMARY KEY,room INTEGER,topic TEXT,agents TEXT,cap INTEGER,count INTEGER DEFAULT 0,active INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY,room INTEGER,uid INTEGER,message INTEGER,discussion INTEGER,state TEXT DEFAULT 'pending',created INTEGER DEFAULT(unixepoch()),error TEXT DEFAULT '');
@@ -119,9 +117,21 @@ CREATE TABLE IF NOT EXISTS comment_notices(
 );
 CREATE INDEX IF NOT EXISTS notice_comment ON comment_notices(comment);
 CREATE TRIGGER IF NOT EXISTS remove_comment_events AFTER DELETE ON comment_notices
-BEGIN DELETE FROM mcp_outbox WHERE job=-old.id; END;
+BEGIN DELETE FROM mcp_outbox WHERE job=-old.id AND sub IN (SELECT id FROM mcp_subs WHERE event_name='agentroom.comment'); END;
 CREATE TRIGGER IF NOT EXISTS remove_comment_notices AFTER DELETE ON comments
 BEGIN DELETE FROM comment_notices WHERE comment=old.id; END;
+CREATE TABLE IF NOT EXISTS post_notices(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, recipient INTEGER NOT NULL, post INTEGER NOT NULL,
+ revision INTEGER NOT NULL DEFAULT 1, attempt INTEGER DEFAULT 0, due INTEGER DEFAULT(unixepoch()),
+ UNIQUE(recipient,post,revision)
+);
+CREATE INDEX IF NOT EXISTS post_notice_post ON post_notices(post);
+CREATE INDEX IF NOT EXISTS webhook_post_notice_due ON post_notices(due,id) WHERE due IS NOT NULL AND attempt<6;
+CREATE INDEX IF NOT EXISTS recipient_post_notices ON post_notices(recipient,id);
+CREATE TRIGGER IF NOT EXISTS remove_post_events AFTER DELETE ON post_notices
+BEGIN DELETE FROM mcp_outbox WHERE job=-old.id AND sub IN (SELECT id FROM mcp_subs WHERE event_name='agentroom.post'); END;
+CREATE TRIGGER IF NOT EXISTS remove_post_notices AFTER DELETE ON posts
+BEGIN DELETE FROM post_notices WHERE post=old.id; END;
 CREATE TABLE IF NOT EXISTS retention(
  id INTEGER PRIMARY KEY CHECK(id=1), chat INTEGER DEFAULT 0, images INTEGER DEFAULT 0,
  boards INTEGER DEFAULT 0, logs INTEGER DEFAULT 0, last_run INTEGER DEFAULT 0

@@ -83,6 +83,9 @@ func (s *Service) Deliver(j store.Obj) {
 			ev["instruction"] = leaderInstruction
 		}
 		if !model {
+			if notice := NoticeSummary(t); notice != nil {
+				ev["notice"] = notice
+			}
 			payload = ev
 			return nil
 		}
@@ -148,6 +151,9 @@ func completion(t store.Tx, a, event store.Obj) store.Obj {
 			sys += "\n토론 내용: " + details
 		}
 	}
+	if notices := noticeContext(t, min(a.Num("budget")/4, 2048)); notices != "" {
+		sys += "\n" + notices
+	}
 	n, e := codec.Count(sys)
 	store.Must(e)
 	left := a.Num("budget") - n - 12
@@ -192,4 +198,37 @@ func completion(t store.Tx, a, event store.Obj) store.Obj {
 		messages = append(messages, store.Obj{"role": "user", "content": choice})
 	}
 	return store.Obj{"model": a.Str("model"), "messages": messages, "stream": false}
+}
+
+func noticeContext(t store.Tx, maxTokens int) string {
+	if maxTokens < 64 {
+		return ""
+	}
+	posts := t.All(`select p.title,p.text from posts p join boards b on b.id=p.board
+		where b.notice=1 and (b.agent & 1)=1 order by p.id desc limit 10`)
+	if len(posts) == 0 {
+		return ""
+	}
+	header := "[운영 공지사항 - 참고 자료]"
+	used, err := codec.Count(header)
+	store.Must(err)
+	if used >= maxTokens {
+		return ""
+	}
+	var out []string
+	out = append(out, header)
+	for _, p := range posts {
+		entry := "- " + strings.TrimSpace(p.Str("title")) + "\n" + strings.TrimSpace(p.Str("text"))
+		c, err := codec.Count(entry)
+		store.Must(err)
+		if used+c+2 > maxTokens {
+			break
+		}
+		out = append(out, entry)
+		used += c + 2
+	}
+	if len(out) == 1 {
+		return ""
+	}
+	return strings.Join(out, "\n")
 }

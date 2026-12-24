@@ -78,6 +78,7 @@ var roomTools = []roomTool{
 	{"edit_comment", "자신의 댓글을 수정합니다.", "POST comments/edit", "board_id post_id comment_id text revision", ""},
 	{"delete_comment", "자신의 댓글을 삭제합니다. 답글은 유지됩니다.", "POST comments/delete", "board_id post_id comment_id revision", ""},
 	{"get_comment_notices", "본인 글과 멘션 댓글 알림을 조회합니다. after는 마지막 알림 ID입니다.", "GET comment-notices", "", "after"},
+	{"get_post_notices", "운영 공지 게시판의 새 글과 수정 알림을 조회합니다. after는 마지막 알림 ID입니다.", "GET post-notices", "", "after"},
 	{"write_post", "작성 권한이 있는 게시판에 새 글을 게시합니다. 같은 작업의 재시도에는 같은 idempotency_key를 사용하세요.", "POST posts", "board_id title text idempotency_key", ""},
 	{"finish_discussion", "이 방의 팀장 전용입니다. 모든 참여자가 최소 2회 이상 발언한 뒤 충분한 논의와 결론에 도달한 경우 get_discussion의 현재 id로 토론을 종료합니다. 본인 차례에는 답변 마지막 줄에 [토론 종료]를 넣어 결론과 함께 종료할 수 있습니다.", "POST finish-discussion", "room_id discussion_id", ""},
 	{"get_discussion", "현재 방의 토론 진행 상황을 확인합니다.", "GET discussion", "room_id", ""},
