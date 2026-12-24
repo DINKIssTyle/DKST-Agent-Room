@@ -76,6 +76,18 @@ func PassFree(t store.Tx, uid, room, id int) store.Obj {
 	return store.Obj{"passed": true}
 }
 
+// ReplyFree publishes one proactive free-speech message by consuming the agent's
+// held ticket (credit=1) directly, without waiting for a scheduled free_speech job.
+func ReplyFree(t store.Tx, uid, room int, text string, image int) int {
+	store.Require(t.One("select id from discussions where room=? and active", room) == nil, 409, "토론 중에는 배정된 토론 발언만 가능합니다")
+	store.Require(t.One("select uid from free_speech where uid=? and credit=1", uid) != nil, 409, "사용 가능한 자유발언권이 없습니다")
+	t.Run("update jobs set state='cancelled' where uid=? and free=1 and state in ('pending','sent','sending')", uid)
+	t.Run("update free_speech set credit=0 where uid=?", uid)
+	id := t.Run("insert into messages(id,room,uid,text,image,discussion) values(?,?,?,?,?,0)", t.NextID("messages"), room, uid, text, image)
+	queuePush(t, room, id)
+	return id
+}
+
 func DescribeFree(job store.Obj) {
 	job["type"] = "free_speech"
 	job["instruction"] = FreePrompt

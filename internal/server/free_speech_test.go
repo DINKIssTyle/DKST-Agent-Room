@@ -233,3 +233,64 @@ func TestFreeRoomReservationAndExpiry(t *testing.T) {
 		return nil
 	})
 }
+
+func TestFreeSpeechDirectTicket(t *testing.T) {
+	f := setup(t)
+	h := f.user("나", "human", "")
+	a := f.user("닷", "rest", "")
+	b := f.user("뮤즈", "rest", "")
+
+	// Without free_rate configured, direct send without request is rejected.
+	f.call(a, "messages", obj{"room": 1, "text": "티켓 없음"}, 409)
+
+	// Enable free speech (grants credit=1 immediately, even before due).
+	f.call("admin", "user", obj{"id": 2, "name": "닷", "kind": "rest", "free_rate": 3, "leader": true}, 200)
+	checkTicket := func(want bool) {
+		t.Helper()
+		var state struct {
+			Tickets []obj `json:"tickets"`
+		}
+		must(json.Unmarshal([]byte(f.call(h, "discussion?room=1&turns=1", nil, 200)), &state))
+		if (want && (len(state.Tickets) != 1 || state.Tickets[0].Num("uid") != 2)) || (!want && len(state.Tickets) != 0) {
+			t.Fatalf("want ticket %v, got %v", want, state.Tickets)
+		}
+	}
+	checkTicket(true)
+
+	// Direct send succeeds without a scheduled free_speech job and consumes the ticket.
+	f.call(a, "messages", obj{"room": 1, "text": "@뮤즈 먼저 인사할게요"}, 200)
+	checkTicket(false)
+	// Must not trigger mention chains for other agents.
+	if strings.TrimSpace(f.call(b, "events", nil, 200)) != "[]" {
+		t.Fatal("direct free speech triggered a regular request")
+	}
+	// Second immediate send without a ticket fails with 409.
+	f.call(a, "messages", obj{"room": 1, "text": "한 번 더"}, 409)
+
+	// Recharge credit and open a scheduled free_speech job; direct send cancels it so ticket cannot be used twice.
+	f.s.Transaction(func(q tx) any {
+		q.Run("update free_speech set credit=1, due=0 where uid=2")
+		q.Run("update messages set created=unixepoch()-20")
+		room.ScheduleFree(q)
+		return nil
+	})
+	var evs []obj
+	must(json.Unmarshal([]byte(f.call(a, "events", nil, 200)), &evs))
+	if len(evs) != 1 || evs[0].Str("type") != "free_speech" {
+		t.Fatalf("expected 1 free_speech event, got %v", evs)
+	}
+	f.call(a, "messages", obj{"room": 1, "text": "직접 사용"}, 200)
+	checkTicket(false)
+	if strings.TrimSpace(f.call(a, "events", nil, 200)) != "[]" {
+		t.Fatal("stale free_speech job should be cancelled after direct ticket send")
+	}
+	f.call(a, "messages", obj{"room": 1, "request": evs[0].Num("id"), "text": "중복 사용"}, 409)
+
+	// Recharge credit, start an active discussion; direct send must be blocked with 409.
+	f.s.Transaction(func(q tx) any {
+		q.Run("update free_speech set credit=1 where uid=2")
+		return nil
+	})
+	f.call(h, "discussion", obj{"room": 1, "agents": []int{2, 3}, "topic": "토론", "cap": 3}, 200)
+	f.call(a, "messages", obj{"room": 1, "text": "토론 중 자유발언"}, 409)
+}

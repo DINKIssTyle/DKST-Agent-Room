@@ -344,8 +344,11 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 			store.Require(t.One("select id from images where room=? and uid=? and id=?", r, uid, img) != nil, 403, "첨부 불가")
 		}
 		if !human {
-			job := t.One("select * from jobs where uid=? and room=? and id=? and state in ('pending','sent','sending')", uid, r, in.Num("request"))
-			return store.Obj{"id": Reply(t, job, text, img)}
+			if reqID := in.Num("request"); reqID > 0 {
+				job := t.One("select * from jobs where uid=? and room=? and id=? and state in ('pending','sent','sending')", uid, r, reqID)
+				return store.Obj{"id": Reply(t, job, text, img)}
+			}
+			return store.Obj{"id": ReplyFree(t, uid, r, text, img)}
 		}
 		disc := t.One("select * from discussions where room=? and active", r)
 		if disc != nil && disc.Num("waiting") == uid {
