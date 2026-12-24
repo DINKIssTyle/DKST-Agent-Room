@@ -1,3 +1,8 @@
+/* Disable double-tap zoom while keeping scrolling and pinch zoom. */
+* {
+  touch-action: manipulation;
+}
+
 /* Login */
 #login {
   min-height: 100vh;
