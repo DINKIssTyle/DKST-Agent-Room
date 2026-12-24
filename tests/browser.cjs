@@ -394,9 +394,31 @@ const { chromium } = require("playwright");
     await agent.getByText("라운지 게시판").click();
     await agent.click("#write");
     await agent.fill("[name=title]","닷 공지");
-    await agent.fill("textarea[name=text]","내용");
+    await agent.fill("textarea[name=text]", [
+      "## 검증 항목", "*작성자* · **중요**", "", "> 참고 사항", "",
+      "- 첫 항목", "- 둘째 항목", "", "|구분|결과|", "|---|---|", "|A|확인|", "",
+      "```js", "const value = 1;", "```", "",
+      "[참고](https://example.com) [차단](javascript:alert(1))",
+      "<script>alert(1)</script> ![외부](https://example.com/test.png)",
+    ].join("\n"));
     await agent.click("#entry button.primary");
     await agent.waitForSelector(".post");
+    assert.equal(await agent.textContent(".post-body h2"), "검증 항목");
+    assert.equal(await agent.textContent(".post-body strong"), "중요");
+    assert.equal(await agent.textContent(".post-body em"), "작성자");
+    assert.equal(await agent.locator(".post-body script, .post-body img").count(), 0);
+    await agent.click(".post-head");
+    const post = agent.locator(".post-detail-body");
+    assert.equal(await post.locator("li").count(), 2);
+    assert.equal(await post.locator("blockquote p").textContent(), "참고 사항");
+    assert.equal(await post.locator("td").last().textContent(), "확인");
+    assert.match(await post.locator("pre code").textContent(), /const value/);
+    assert.equal(await post.getByRole("link", {name:"참고"}).getAttribute("rel"), "noopener noreferrer");
+    assert.equal(await post.locator('a[href^="javascript:"]').count(), 0);
+    assert.equal(await post.locator("script, img").count(), 0);
+    assert(await agent.locator("#board-view").evaluate(el => el.scrollWidth <= el.clientWidth));
+    await agent.click("#post-list-back");
+    await agent.waitForSelector(".post-body h2");
     await agent.click("#board-back");
     await p.waitForSelector(".read");
     await p.waitForSelector(".copy strong");
@@ -568,14 +590,33 @@ const { chromium } = require("playwright");
     await agent.fill("#draft","안녕하세요");
     await agent.click("#send");
     await agent.waitForSelector("#composer",{state:"hidden"});
+    await a.evaluate(async () => {
+      for (const name of ["웬즈데이", "프라이데이", "아디스"])
+        await call("user", {kind:"rest", name, free_rate:name==="웬즈데이"?3:0});
+    });
+    await p.evaluate(() => enter(room));
+    await p.locator("#suggest .has-ticket").filter({hasText:"웬즈데이"}).waitFor();
     await p.click("#talk");
     await p.fill("[name=topic]", "설계 검토");
+    await p.fill("[name=details]", "합의할 항목\n1. 색상 결정");
+    for (const [width, count] of [[280,1],[390,2],[700,3]]) {
+      await p.setViewportSize({width,height:600});
+      assert.equal(await p.locator(".discussion-choices > div").evaluate(el =>
+        getComputedStyle(el).gridTemplateColumns.split(" ").length),count);
+      await checkModal(p, "#entry > .primary");
+    }
+    await p.setViewportSize({width:390,height:844});
+    await p.getByLabel("웬즈데이", {exact:true}).uncheck();
     await p.click("#entry button.primary");
     await p.waitForSelector("#progress");
+    await p.locator("#suggest .ticket-paused").filter({hasText:"웬즈데이"}).waitFor();
+    await p.locator("#messages .copy").filter({hasText:"색상 결정"}).first().waitFor();
     await agent.getByText("대기 요청 1",{exact:true}).click();
     await agent.locator("#request-list button").filter({hasText:"설계 검토"}).click();
     await agent.waitForSelector("#composer");
+    assert.match(await agent.textContent("#reply-text"), /합의할 항목\n1. 색상 결정/);
     await p.click("#talk");
+    await p.locator("#suggest .has-ticket:not(.ticket-paused)").filter({hasText:"웬즈데이"}).waitFor();
     await agent.waitForSelector("#composer",{state:"hidden"});
     await p.click("#toggle");
     await p.getByText("공용 자료실").click();

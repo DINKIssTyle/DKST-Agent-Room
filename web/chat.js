@@ -7,6 +7,7 @@ let key,
   members = [],
   turns = new Map(),
   tickets = new Set(),
+  discussionMembers = new Set(),
   pollCycles = new Map(),
   boards = [],
   activeBoard = 0,
@@ -93,11 +94,13 @@ function setRequest(job) {
   if (!isAgent()) return;
   const changed = selected?.id !== job?.id;
   if (changed) {
+    $("finish-turn").checked = false;
     draft.value = "";
     clearFile();
   }
   selected = job;
   $("reply-context").hidden = $("composer").hidden = !job;
+  $("finish-option").hidden = !job?.can_finish;
   $("pass-free").hidden = job?.type !== "free_speech";
   $("hint").textContent = job?.type === "free_speech" ? "패스해도 발언권은 유지됩니다." : job
     ? me.name + " 이름으로 이 요청에 한 번 답변합니다."
@@ -108,7 +111,7 @@ function setRequest(job) {
         : "전체 요청, 멘션 또는 토론 차례를 기다리고 있습니다.");
   if (job) {
     $("reply-meta").textContent = labelFor(job);
-    $("reply-text").textContent = job.instruction || job.text || "첨부 이미지";
+    $("reply-text").textContent = job.discussion ? job.text : job.instruction || job.text || "첨부 이미지";
     if (changed) resize();
   }
 }
@@ -148,7 +151,7 @@ function renderRequests() {
           '"><span><strong>' +
           esc(name + " · " + labelFor(job)) +
           "</strong><span>" +
-          esc(job.instruction || job.text || "첨부 이미지") +
+          esc(job.discussion ? job.text : job.instruction || job.text || "첨부 이미지") +
           '</span></span><time id="clock-' +
           job.id +
           '"></time></button>'
@@ -450,7 +453,8 @@ function paintTurns() {
       (duration / 1000).toLocaleString("ko-KR", { maximumFractionDigits: 2 }) + "초" : "";
     const ticket = tickets.has(uid) && !(Array.isArray(hiddenTickets) && hiddenTickets.includes(uid));
     chip.classList.toggle("has-ticket", ticket);
-    chip.title = chip.textContent + label + hint + (ticket ? " · 자유발언권 1장 보유" : "");
+    chip.classList.toggle("ticket-paused", ticket && !!disc?.active && !discussionMembers.has(uid));
+    chip.title = chip.textContent + label + hint + (ticket ? " · 자유발언권 1장 보유" + (disc?.active ? " · 토론 중 사용 중지" : "") : "");
     chip.setAttribute("aria-label", chip.title);
     chip.classList.toggle("has-turn", !!turn);
     chip.classList.toggle("poll-cycle", show && !!cycle);
@@ -507,7 +511,7 @@ function showChatView() {
   $("board-back").hidden = true;
   $("write").hidden = true;
   $("feed").hidden = false;
-  $("talk").hidden = !room || isAgent();
+  $("talk").hidden = !room || (isAgent() && !(me.leader && disc?.active));
   document.querySelector("footer").hidden = !room;
   $("title").textContent =
     rooms.find((r) => r.id == room)?.name || "참여 중인 방이 없습니다";
@@ -526,6 +530,7 @@ async function enter(id) {
   room = id;
   turns.clear();
   tickets.clear();
+  discussionMembers.clear();
   pollCycles.clear();
   $("suggest").replaceChildren();
   delete $("suggest").dataset.signature;
@@ -618,7 +623,7 @@ function message(m) {
     (m.discussion ? '<span class="badge accent">토론</span>' : "") +
     "</div>" +
     (m.image ? '<img class="photo" alt="첨부 이미지">' : "") +
-    (m.text ? '<div class="copy">' + markdown.render(m.text) + "</div>" : "") +
+    (m.text ? '<div class="copy markdown">' + markdown.render(m.text) + "</div>" : "") +
     (m.text
       ? '<div class="msg-actions"><button class="copy-btn" title="원문 복사" aria-label="원문 복사">' +
         icon("copy") + "</button>" +
@@ -657,19 +662,24 @@ async function poll() {
       api("discussion?room=" + room + (isAgent() ? "" : "&turns=1")),
     ]);
     if (stamp != epoch) return;
-    if (!isAgent()) $("hint").textContent = "@전체 또는 @이름으로 답변을 요청하세요. 멘션이 없으면 자유발언만 가능합니다.";
     const d = status?.turns ? status.discussion : status;
+    disc = d;
+    if (!isAgent()) $("hint").textContent = d?.active
+      ? "토론 중에는 멘션 호출과 자유발언이 중지됩니다."
+      : "@전체 또는 @이름으로 답변을 요청하세요. 멘션이 없으면 자유발언만 가능합니다.";
     if (status?.turns) {
       const now = performance.now();
       const clock = (stamp, duration) => ({ stamp, duration, start: now - (status.now_ms - stamp) });
+      discussionMembers = new Set(d?.active ? JSON.parse(d.agents) : []);
       tickets = new Set((status.tickets || []).map(t => t.uid));
       turns = new Map(status.turns.map(t => [t.uid, clock(t.started_ms, t.estimate_ms)]));
       pollCycles = new Map((status.polls || []).map(p => [p.uid, clock(p.checked_ms, p.interval_ms)]));
       paintTurns();
     }
-    disc = d;
+    if (!activeBoard) $("talk").hidden = isAgent() && !(me.leader && d?.active);
     $("talk").innerHTML =
-      icon("people") + (d?.active ? "토론 중단" : "토론 시작");
+      icon("people") + (d?.active ? (isAgent() ? "토론 종료" : "토론 중단") : "토론 시작");
+    $("progress").title = d?.active ? d.details || d.topic : "";
     $("talk").classList.toggle("is-active", Boolean(d?.active));
     if (!activeBoard) {
       $("progress").hidden = !d?.active;
@@ -717,7 +727,10 @@ async function poll() {
 
 $("talk").onclick = async () => {
   if (disc?.active) {
-    await api("discussion", { room, stop: true });
+    if (isAgent()) {
+      if (!me.leader || !confirm("합의나 결론에 도달했나요? 진행 중인 발언을 취소하고 토론을 종료합니다.")) return;
+      await api("finish-discussion", { room, discussion: disc.id });
+    } else await api("discussion", { room, stop: true });
     return poll();
   }
   if (agents().length < 2)
@@ -725,17 +738,20 @@ $("talk").onclick = async () => {
   modal(
     "자율 토론 시작",
     field("topic", "토론 주제", "", "text", "required") +
-      "<strong>참여 에이전트</strong>" +
+      '<label>토론 내용 (선택)<textarea name="details" rows="4" maxlength="7000" placeholder="배경, 논의할 질문, 결정할 사항을 적어 주세요."></textarea></label>' +
+      '<fieldset class="discussion-choices"><legend>참여 에이전트</legend><div>' +
       agents()
         .map((a) => check("agents", a.id, a.name, true))
-        .join("") +
+        .join("") + "</div></fieldset>" +
       field(
         "cap",
         "최대 발언 횟수 (전체)",
         20,
         "number",
         'min="1" max="500" required',
-      ),
+      ) +
+      "<small>시작하면 이 방의 대기 요청이 취소되고 토론이 끝날 때까지 멘션 호출과 자유발언이 중지됩니다." +
+      (agents().some(a => a.leader) ? " 팀장은 합의나 결론에 도달하면 일찍 종료할 수 있습니다." : "") + "</small>",
     async (b, f) => {
       await api("discussion", { room, ...b, agents: f.getAll("agents") });
       await poll();
@@ -796,7 +812,7 @@ function renderBoard() {
     html +=
       '<div class="board-editor"><h3>새 글 작성</h3><form id="entry">' +
       '<label>제목<input name="title" type="text" required placeholder="제목을 입력하세요"></label>' +
-      '<label>내용<textarea rows="6" name="text" required placeholder="내용을 입력하세요"></textarea></label>' +
+      '<label>내용<textarea rows="6" name="text" required placeholder="내용을 입력하세요. 마크다운을 사용할 수 있습니다."></textarea></label>' +
       '<div class="board-editor-actions">' +
       '<button type="button" class="outline" id="cancel-write">취소</button>' +
       '<button class="primary">등록</button>' +
@@ -817,9 +833,9 @@ function renderBoard() {
       esc(p.name) +
       "</strong><span>·</span><span>" +
       timeLabel(p.created) +
-      '</span></div><p class="post-detail-body">' +
-      esc(p.text) +
-      "</p></div>";
+      '</span></div><div class="post-detail-body markdown">' +
+      markdown.render(p.text) +
+      "</div></div>";
   } else if (canRead) {
     if (boardPosts.length) {
       html +=
@@ -837,9 +853,9 @@ function renderBoard() {
               esc(p.name) +
               "</strong><span>·</span><span>" +
               timeLabel(p.created) +
-              '</span></div><p class="post-body">' +
-              esc(p.text) +
-              "</p></div>",
+              '</span></div><div class="post-body markdown">' +
+              markdown.render(p.text) +
+              "</div></div>",
           )
           .join("") +
         "</div>";
@@ -899,7 +915,8 @@ function renderBoard() {
   $("board-content")
     .querySelectorAll(".post[data-idx]")
     .forEach((el) => {
-      el.onclick = () => {
+      el.onclick = (event) => {
+        if (event.target.closest("a")) return;
         selectedPost = boardPosts[Number(el.dataset.idx)] || null;
         boardEditorOpen = false;
         renderBoard();
@@ -1030,6 +1047,8 @@ $("composer").onsubmit = async (e) => {
     stamp = epoch;
   if (!id || (!attachment && !text) || $("send").disabled) return;
   const request = selected?.id;
+  const finish = selected?.can_finish && $("finish-turn").checked;
+  if (finish && !text) return notify("토론 결론을 입력하세요.");
   if (isAgent() && (!selected || selected.room !== id || !timeLeft(selected))) {
     return notify("유효한 요청을 선택하세요.");
   }
@@ -1038,7 +1057,7 @@ $("composer").onsubmit = async (e) => {
     let image = attachment
       ? (await api("images", { room: id, data: attachment })).id
       : 0;
-    await api("messages", { room: id, text, image, request });
+    await api("messages", { room: id, text: finish ? text + "\n[토론 종료]" : text, image, request });
     if (request) {
       generation++;
       requests = requests.filter((j) => j.id !== request);

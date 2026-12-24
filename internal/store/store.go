@@ -258,6 +258,12 @@ func Open(dir string, schema []byte) *sql.DB {
 		_, e = db.Exec("alter table mcp_subs add column event_name text not null default 'agentroom.requested'")
 		Must(e)
 	}
+	var hasDetails int
+	Must(db.QueryRow("select count(*) from pragma_table_info('discussions') where name='details'").Scan(&hasDetails))
+	if hasDetails == 0 {
+		_, e = db.Exec("alter table discussions add column details text not null default ''")
+		Must(e)
+	}
 	var hasLeader int
 	Must(db.QueryRow("select count(*) from pragma_table_info('users') where name='leader'").Scan(&hasLeader))
 	if hasLeader == 0 {

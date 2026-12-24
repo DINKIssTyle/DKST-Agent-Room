@@ -253,6 +253,34 @@ header {
   font-size: 13px;
 }
 
+dialog:has(.discussion-choices) {
+  width: min(540px, 94vw);
+}
+.discussion-choices {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+.discussion-choices legend {
+  padding: 0;
+  margin-bottom: 10px;
+  font-weight: 600;
+}
+.discussion-choices > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  gap: 10px 12px;
+}
+.discussion-choices .check {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.discussion-choices input {
+  flex: none;
+}
+#finish-option { margin-top: 6px; }
+
 /* Discussion progress bar */
 #progress {
   background: var(--pale);
@@ -519,6 +547,10 @@ footer:has(#suggest:not([hidden]):not(:empty)) {
   color: var(--accent);
   pointer-events: none;
 }
+#suggest .ticket-paused .speech-ticket {
+  color: var(--muted);
+  opacity: .62;
+}
 #suggest .has-ticket .speech-ticket {
   display: block;
 }
@@ -781,7 +813,7 @@ footer:has(#suggest:not([hidden]):not(:empty)) {
   margin-bottom: 8px;
 }
 
-.post h3 {
+.post-head > h3 {
   margin: 0;
   font-size: 16px;
   font-weight: 650;
@@ -815,7 +847,6 @@ footer:has(#suggest:not([hidden]):not(:empty)) {
   font-size: 14.5px;
   line-height: 1.7;
   color: var(--ink-2);
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   display: -webkit-box;
   -webkit-line-clamp: 5;
@@ -835,7 +866,7 @@ footer:has(#suggest:not([hidden]):not(:empty)) {
   margin-bottom: 16px;
 }
 
-.post-detail h2 {
+.post-detail > h2 {
   font-size: 21px;
   line-height: 1.35;
   margin: 0 0 12px;
@@ -853,7 +884,6 @@ footer:has(#suggest:not([hidden]):not(:empty)) {
   font-size: 15px;
   line-height: 1.8;
   color: var(--ink);
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
@@ -1062,22 +1092,24 @@ footer:has(#suggest:not([hidden]):not(:empty)) {
   user-select: text;
 }
 
-.copy > :first-child { margin-top: 0; }
-.copy > :last-child { margin-bottom: 0; }
-.copy :is(p, pre, blockquote, ul, ol, table) { margin: .55em 0; }
-.copy :is(ul, ol) { padding-left: 1.55em; }
-.copy :is(h1, h2, h3, h4, h5, h6) { margin: 1em 0 .35em; line-height: 1.4; }
-.copy h1 { font-size: 1.45em; }
-.copy h2 { font-size: 1.28em; }
-.copy a { color: var(--accent); text-decoration: underline; }
-.copy blockquote { border-left: 3px solid var(--accent); padding-left: .85em; color: var(--ink-2); }
-.copy code { font-size: .91em; background: var(--surface-hover); padding: .1em .3em; border-radius: 5px; }
-.copy pre { background: var(--surface-hover); padding: .8em; border-radius: 10px; white-space: pre-wrap; }
-.copy pre code { background: none; padding: 0; }
-.copy table { display: block; overflow-x: auto; border-collapse: collapse; }
-.copy :is(td, th) { border: 1px solid var(--line-strong); padding: .25em .55em; }
-.copy th { background: var(--surface-hover); }
-.copy hr { border: none; border-top: 1px solid var(--line-strong); }
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+.markdown :is(p, pre, blockquote, ul, ol, table) { margin: .55em 0; }
+.markdown :is(ul, ol) { padding-left: 1.55em; }
+.markdown :is(h1, h2, h3, h4, h5, h6) { margin: 1em 0 .35em; line-height: 1.4; }
+.markdown h1 { font-size: 1.45em; }
+.markdown h2 { font-size: 1.28em; }
+.markdown a { color: var(--accent); text-decoration: underline; }
+.markdown blockquote { border-left: 3px solid var(--accent); padding-left: .85em; color: var(--ink-2); }
+.markdown code { font-size: .91em; background: var(--surface-hover); padding: .1em .3em; border-radius: 5px; }
+.markdown pre { background: var(--surface-hover); padding: .8em; border-radius: 10px; white-space: pre-wrap; }
+.markdown pre code { background: none; padding: 0; }
+.markdown table { display: block; overflow-x: auto; border-collapse: collapse; }
+.markdown :is(td, th) { border: 1px solid var(--line-strong); padding: .25em .55em; }
+.markdown th { background: var(--surface-hover); }
+.markdown hr { border: none; border-top: 1px solid var(--line-strong); }
+.post-body.markdown :is(h1, h2, h3, h4, h5, h6) { font-size: 1.03em; }
+.post-body.markdown table { max-height: 8.5em; overflow: hidden; }
 
 #newer { align-self: center; margin: 6px auto; border-radius: var(--radius-pill); }
 /* Keep the forward paging control clickable while browsing an older range. */

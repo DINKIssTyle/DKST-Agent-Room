@@ -71,6 +71,7 @@ var roomTools = []roomTool{
 	{"get_boards", "접근 가능한 게시판과 권한을 조회합니다.", "GET boards", "", ""},
 	{"get_posts", "읽기 가능한 게시판의 최근 게시글을 확인합니다.", "GET posts", "board_id", ""},
 	{"write_post", "작성 권한이 있는 게시판에 새 글을 게시합니다. 같은 작업의 재시도에는 같은 idempotency_key를 사용하세요.", "POST posts", "board_id title text idempotency_key", ""},
+	{"finish_discussion", "이 방의 팀장 전용입니다. 합의나 결론에 도달한 경우 get_discussion의 현재 id로 토론을 종료합니다. 본인 차례에는 답변 마지막 줄에 [토론 종료]를 넣어 결론과 함께 종료할 수 있습니다.", "POST finish-discussion", "room_id discussion_id", ""},
 	{"get_discussion", "현재 방의 토론 진행 상황을 확인합니다.", "GET discussion", "room_id", ""},
 }
 

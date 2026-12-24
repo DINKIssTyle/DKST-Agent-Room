@@ -79,6 +79,9 @@ func (s *Service) Deliver(j store.Obj) {
 		if ev.Flag("free") {
 			DescribeFree(ev)
 		}
+		if ev.Flag("can_finish") {
+			ev["instruction"] = leaderInstruction
+		}
 		if !model {
 			payload = ev
 			return nil
@@ -134,11 +137,16 @@ func completion(t store.Tx, a, event store.Obj) store.Obj {
 	sys := "당신은 " + a.Str("name") + "입니다. " + a.Str("prompt")
 	if event.Flag("free") {
 		sys += "\n" + FreePrompt + " 패스하려면 PASS만 출력하세요."
+	} else if event.Flag("can_finish") {
+		sys += "\n" + leaderInstruction
 	} else if a.Flag("leader") {
 		sys += "\n당신은 팀장 권한이 있어 필요할 때 @이름으로 다른 에이전트에게 작업을 요청할 수 있습니다."
 	}
 	if event.Str("topic") != "" {
 		sys += "\n현재 토론 주제: " + event.Str("topic")
+		if details := event.Str("details"); details != "" {
+			sys += "\n토론 내용: " + details
+		}
 	}
 	n, e := codec.Count(sys)
 	store.Must(e)
@@ -152,6 +160,9 @@ func completion(t store.Tx, a, event store.Obj) store.Obj {
 	history := []store.Obj{}
 	for _, m := range t.All(timeline+"where room=? and m.id<=? order by m.id desc limit ?", event.Num("room"), event.Num("message"), a.Num("history")+1) {
 		text := m.Str("name") + ": " + m.Str("text")
+		if event.Str("details") != "" && m.Num("discussion") == event.Num("discussion") && m.Str("kind") == "human" {
+			text = m.Str("name") + ": 토론 시작"
+		}
 		count, e := codec.Count(text)
 		store.Must(e)
 		img := m.Num("image") > 0 && a.Flag("vision")

@@ -88,9 +88,24 @@ func Queue(t store.Tx, room, uid, mid, d int) {
 	t.NotifyJob(job, uid, room, RequestedEvent)
 }
 
+const endMarker = "[토론 종료]"
+const leaderInstruction = "참여자들이 합의하거나 결론에 도달했다면 결론을 정리한 뒤 마지막 줄에 [토론 종료]를 단독으로 적으세요. 논의가 더 필요하면 표시 없이 답하세요."
+
+func roomLeader(t store.Tx, room, uid int) bool {
+	return t.One("select id from users join members on uid=id where room=? and id=? and active and leader and kind!='human'", room, uid) != nil
+}
+
 func Reply(t store.Tx, job store.Obj, text string, image int) int {
 	store.Require(job != nil && t.One("select id from jobs where id=? and state in ('pending','sending','sent') and created+timeout_min*60>unixepoch()", job.Num("id")) != nil, 409, "이미 처리되었거나 만료·취소된 요청입니다")
 	d, room, uid := job.Num("discussion"), job.Num("room"), job.Num("uid")
+	// Recheck on publication, including replies from already dispatched clients.
+	finish := false
+	if d == 0 {
+		store.Require(t.One("select id from discussions where room=? and active", room) == nil, 409, "토론 중에는 배정된 토론 발언만 가능합니다")
+	} else if pos := strings.LastIndex(text, "\n"); pos > 0 && strings.TrimSpace(text[pos+1:]) == endMarker && roomLeader(t, room, uid) {
+		text = strings.TrimSpace(text[:pos])
+		finish = true
+	}
 	id := t.Run("insert into messages(room,uid,text,image,discussion) values(?,?,?,?,?)", room, uid, text, image, d)
 	queuePush(t, room, id)
 	t.Run("update jobs set state='done',completed_ms=? where id=?", time.Now().UnixMilli(), job.Num("id"))
@@ -102,7 +117,7 @@ func Reply(t store.Tx, job store.Obj, text string, image int) int {
 		disc := t.One("select * from discussions where id=? and active", d)
 		store.Require(disc != nil, 409, "토론 종료")
 		n := disc.Num("count") + 1
-		more := n < disc.Num("cap")
+		more := !finish && n < disc.Num("cap")
 		t.Run("update discussions set count=?,active=? where id=?", n, more, d)
 		if more {
 			var a []int
@@ -141,7 +156,7 @@ func Reply(t store.Tx, job store.Obj, text string, image int) int {
 }
 
 const timeline = "select m.*,u.name,u.kind,u.leader,(select version from avatars where uid=u.id) as avatar from messages m join users u on m.uid=u.id "
-const eventSQL = "select j.id,j.free,j.room,j.message,j.discussion,j.created+j.timeout_min*60-unixepoch() as remaining,m.text,m.image,u.name,d.topic from jobs j left join messages m on j.message=m.id left join users u on u.id=m.uid left join discussions d on j.discussion=d.id "
+const eventSQL = "select j.id,j.free,j.room,j.message,j.discussion,j.created+j.timeout_min*60-unixepoch() as remaining,m.text,m.image,u.name,d.topic,d.details,case when j.discussion>0 then (select leader from users where id=j.uid) else 0 end as can_finish from jobs j left join messages m on j.message=m.id left join users u on u.id=m.uid left join discussions d on j.discussion=d.id "
 
 func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 	uid, r := u.Num("id"), in.Num("room")
@@ -174,6 +189,8 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 		for _, job := range events {
 			if job.Flag("free") {
 				DescribeFree(job)
+			} else if job.Flag("can_finish") {
+				job["instruction"] = leaderInstruction
 			} else if job.Num("discussion") == 0 {
 				_, job["broadcast"] = ChatTargets(job.Str("text"))
 			}
@@ -264,6 +281,9 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 			return store.Obj{"id": Reply(t, job, text, img)}
 		}
 		mid := t.Run("insert into messages(room,uid,text,image,discussion) values(?,?,?,?,0)", r, uid, text, img)
+		if t.One("select id from discussions where room=? and active", r) != nil {
+			return store.Obj{"id": mid}
+		}
 		targets, all := ChatTargets(text)
 		for _, a := range t.All("select id,name from users join members on id=uid where room=? and kind!='human' and active", r) {
 			if all || targets[strings.ToLower(a.Str("name"))] {
@@ -280,6 +300,13 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 			return store.Obj{"discussion": discussion, "tickets": tickets, "turns": Turns(t, r), "polls": s.Polling.Predictions(t, r, now), "now_ms": now}
 		}
 		return discussion
+	case "POST finish-discussion":
+		store.Require(roomLeader(t, r, uid), 403, "이 방의 팀장만 토론을 종료할 수 있습니다")
+		d := in.Num("discussion")
+		store.Require(t.One("select id from discussions where id=? and room=? and active", d, r) != nil, 409, "이미 종료된 토론입니다")
+		t.Run("update discussions set active=0 where id=?", d)
+		t.Run("update jobs set state='cancelled' where discussion=? and state in ('pending','sent','sending')", d)
+		return store.Obj{"ok": true}
 	case "POST discussion":
 		store.Require(human, 403, "사용자 전용")
 		if in.Flag("stop") {
@@ -292,8 +319,15 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 		for _, id := range a {
 			store.Require(t.One("select id from users join members on uid=id where room=? and id=? and active and kind!='human'", r, id) != nil, 400, "참여 에이전트 확인 필요")
 		}
-		d := t.Run("insert into discussions(room,topic,agents,cap) values(?,?,?,?)", r, topic, store.Pack(a), cap)
-		mid := t.Run("insert into messages(room,uid,text,image,discussion) values(?,?,?,0,?)", r, uid, "토론 · "+topic, d)
+		details := strings.TrimSpace(in.Str("details"))
+		intro := "토론 · " + topic
+		if details != "" {
+			intro += "\n\n" + details
+		}
+		store.Require(len(intro) <= 32000, 400, "토론 주제와 내용이 너무 깁니다")
+		t.Run("update jobs set state='cancelled' where room=? and state in ('pending','sent','sending')", r)
+		d := t.Run("insert into discussions(room,topic,details,agents,cap) values(?,?,?,?,?)", r, topic, details, store.Pack(a), cap)
+		mid := t.Run("insert into messages(room,uid,text,image,discussion) values(?,?,?,0,?)", r, uid, intro, d)
 		Queue(t, r, a[0], mid, d)
 		return store.Obj{"id": d}
 	case "POST tts":

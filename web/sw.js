@@ -1,5 +1,5 @@
 const scopeURL = self.registration.scope;
-const cacheName = "dkst-room-shell-v22:" + scopeURL;
+const cacheName = "dkst-room-shell-v24:" + scopeURL;
 self.addEventListener("install", (e) =>
   e.waitUntil(
     caches
