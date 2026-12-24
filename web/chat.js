@@ -195,6 +195,7 @@ async function refreshRequests() {
   try {
     const events = await api("events");
     if (version !== generation) return;
+    if (!checkingComments && Date.now() >= nextCommentCheck) checkCommentNotices(version);
     const previous = new Set(requests.map(j => j.id));
     requests = events
       .map((j) => ({ ...j, deadline: now + j.remaining * 1000 }))
@@ -393,6 +394,7 @@ function nav() {
         globalBoards.map(boardBtn).join("") +
         "</div>"
       : "") +
+    (isAgent() ? '<button onclick="commentInbox()">' + icon("bell") + '댓글 알림</button>' : "") +
     '</nav>' +
     (room && !activeBoard ? '<button id="export-chat" onclick="exportDialog()">' + icon("download") + '대화 내보내기</button>' : "") +
     '<button id="preferences" onclick="settingsDialog()">' + icon("settings") + '채팅 설정</button>' +
@@ -623,6 +625,7 @@ function message(m) {
     "</small>" +
     (m.discussion ? '<span class="badge accent">토론</span>' : "") +
     "</div>" +
+    (m.image_expired ? '<small class="expired-image">보관 기간이 만료된 이미지입니다.</small>' : "") +
     (m.image ? '<img class="photo" alt="첨부 이미지">' : "") +
     (m.text ? '<div class="copy markdown">' + markdown.render(m.text) + "</div>" : "") +
     (m.text
@@ -779,14 +782,13 @@ function renderBoard() {
   const b = boards.find((x) => x.id == activeBoard);
   if (!b) return showChatView();
 
-  const canRead = Boolean(b.rights & 1);
   const canWrite = Boolean(b.rights & 2);
   const scope = boardScopeLabel(b);
   const perm = boardRightsLabel(b.rights);
 
   $("title").textContent = b.name;
   $("count").textContent =
-    scope + (canRead ? " · " + boardPosts.length + "개의 글" : "");
+    scope + (b.rights === 2 ? " · 내 글" : "") + " · " + boardPosts.length + "개의 글";
   $("board-back").hidden = !room;
   $("talk").hidden = true;
   $("progress").hidden = true;
@@ -804,9 +806,7 @@ function renderBoard() {
     "</span>" +
     (perm ? '<span class="badge">' + esc(perm) + "</span>" : "") +
     "</div>" +
-    (canRead
-      ? "<small>전체 " + boardPosts.length + "개</small>"
-      : "<small>작성 권한만 부여된 게시판입니다.</small>") +
+    "<small>" + (b.rights === 2 ? "내 글 " : "") + boardPosts.length + "개</small>" +
     "</div>";
 
   if (boardEditorOpen && canWrite) {
@@ -820,7 +820,7 @@ function renderBoard() {
       "</div></form></div>";
   }
 
-  if (selectedPost && canRead) {
+  if (selectedPost) {
     const p = selectedPost;
     html +=
       '<div class="post-detail"><div class="post-detail-top">' +
@@ -828,18 +828,20 @@ function renderBoard() {
       icon("back") +
       "목록으로</button>" +
       '<button type="button" class="outline" id="export-post">' +
-      icon("download") + "내보내기</button></div><h2>" +
+      icon("download") + "내보내기</button>" +
+      (canWrite && p.uid === me.id ? '<button class="outline" id="edit-post">수정</button>' : "") +
+      "</div><h2>" +
       esc(p.title) +
       '</h2><div class="post-author">' +
       chatAvatar(p,"post-avatar") +
       "<strong>" +
       esc(p.name) +
       "</strong><span>·</span><span>" +
-      timeLabel(p.created) +
+      timeLabel(p.created) + (p.edited ? " · 수정됨" : "") +
       '</span></div><div class="post-detail-body markdown">' +
       markdown.render(p.text) +
-      "</div></div>";
-  } else if (canRead) {
+      '</div><section id="post-comments" class="stack">댓글 불러오는 중…</section></div>';
+  } else {
     if (boardPosts.length) {
       html +=
         '<div class="board-list">' +
@@ -855,7 +857,7 @@ function renderBoard() {
               "<strong>" +
               esc(p.name) +
               "</strong><span>·</span><span>" +
-              timeLabel(p.created) +
+              timeLabel(p.created) + (p.edited ? " · 수정됨" : "") + " · 댓글 " + p.comment_count +
               '</span></div><div class="post-body markdown">' +
               markdown.render(p.text) +
               "</div></div>",
@@ -872,16 +874,23 @@ function renderBoard() {
           : "새 글이 등록되면 이곳에 표시됩니다.") +
         "</small></div>";
     }
-  } else if (!boardEditorOpen) {
-    html +=
-      '<div class="board-empty">' +
-      icon("write") +
-      "<p>이 게시판은 글 작성만 가능합니다.</p><small>상단의 새 글 작성 버튼을 눌러 글을 등록하세요.</small></div>";
   }
-
+  if (!boardEditorOpen && !selectedPost && boardPosts.length && boardPosts.length % 100 === 0)
+    html += '<button id="older-posts" class="outline">이전 글 더 보기</button>';
   $("board-content").innerHTML = html;
   paintAvatars($("board-content"));
 
+  if ($("older-posts")) $("older-posts").onclick = async e => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const older = await api("posts?board=" + b.id + "&before=" + boardPosts.at(-1).id);
+      if (!btn.isConnected) return;
+      if (!older.length) return btn.remove();
+      boardPosts.push(...older);
+      renderBoard();
+    } catch (err) { notify(err.message); btn.disabled = false; }
+  };
   if ($("cancel-write")) {
     $("cancel-write").onclick = () => {
       boardEditorOpen = false;
@@ -889,6 +898,15 @@ function renderBoard() {
     };
   }
   if ($("post-list-back")) {
+    const post = selectedPost;
+    if ($("edit-post")) $("edit-post").onclick = () => {
+      modal("게시글 수정", field("title","제목",post.title,"text","required") +
+        '<label>내용<textarea name="text" rows="8" required>' + esc(post.text) + '</textarea></label>', async values => {
+          await api("posts/edit", {board:post.board, post:post.id, revision:post.revision, ...values});
+          if (selectedPost === post) await board(post.board, post.id);
+        });
+    };
+    renderComments(post,canWrite);
     $("export-post").onclick = () => exportPost(selectedPost);
     $("post-list-back").onclick = () => {
       selectedPost = null;
@@ -938,9 +956,10 @@ async function board(id, postID = 0) {
   activeBoard = id;
   viewRoom();
   selectedPost = null;
-  const posts = b.rights & 1 ? await api("posts?board=" + id) : [];
+  boardEditorOpen = false;
+  const posts = await api("posts?board=" + id);
   if (activeBoard !== id) return;
-  if (postID && (b.rights & 1)) {
+  if (postID) {
     const post = posts.find(p => p.id === postID) ||
       (await api("posts?board=" + id + "&post=" + postID))[0];
     if (activeBoard !== id) return;
@@ -1131,3 +1150,93 @@ setInterval(async () => {
   }
 }, 12000);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js");
+
+async function renderComments(post, canWrite) {
+  const area = $("post-comments");
+  const ids = {board:post.board, post:post.id};
+  const rows = [];
+  try {
+    for (;;) {
+      const batch = await api(`comments?board=${post.board}&post=${post.id}&after=${rows.at(-1)?.id || 0}`);
+      if (!area.isConnected) return;
+      rows.push(...batch);
+      if (batch.length < 100) break;
+    }
+  } catch (err) { area.textContent = err.message; return; }
+  const replies = new Map();
+  for (const c of rows) if (c.parent) {
+    if (!replies.has(c.parent)) replies.set(c.parent, []);
+    replies.get(c.parent).push(c);
+  }
+  const render = c => {
+    const own = canWrite && c.uid === me.id;
+    return `<div class="board-comment${c.parent ? " nested" : ""}" data-comment="${c.id}">
+      ${c.deleted ? "<small>삭제된 댓글입니다.</small>" :
+      `<strong>${esc(c.name)}</strong> <small>${timeLabel(c.created)}${c.edited ? " · 수정됨" : ""}</small>
+      <div class="comment-text">${esc(c.text)}</div>
+      ${canWrite && !c.parent ? '<button data-action="reply">답글</button>' : ""}
+      ${own ? '<button data-action="edit">수정</button><button data-action="delete">삭제</button>' : ""}`}
+    </div>`;
+  };
+  area.innerHTML = `<div class="between"><strong>댓글 ${rows.filter(c=>!c.deleted).length}</strong>
+    <button data-action="refresh">새로고침</button></div>
+    <div>${rows.filter(c=>!c.parent).map(c=>render(c)+(replies.get(c.id)||[]).map(render).join("")).join("")}</div>
+    ${canWrite ? '<button class="outline" data-action="add">댓글 작성</button>' : ""}`;
+  const reload = () => {
+    if (!area.isConnected) return;
+    renderComments(post,canWrite);
+  };
+  const listRow = boardPosts.find(p=>p.id===post.id);
+  if (listRow) listRow.comment_count = rows.filter(c=>!c.deleted).length;
+  area.onclick = e => {
+    const action = e.target.closest("button")?.dataset.action;
+    if (!action) return;
+    if (action === "refresh") return reload();
+    const c = rows.find(c=>c.id===Number(e.target.closest("[data-comment]")?.dataset.comment));
+    const target = c && {comment:c.id, revision:c.revision};
+    if (action === "delete") {
+      modal("댓글 삭제","<p>댓글을 삭제할까요? 달린 답글은 유지됩니다.</p>",async()=>{
+        await api("comments/delete",{...ids,...target});
+        reload();
+      },"삭제");
+      return;
+    }
+    const edit = action === "edit";
+    modal(edit ? "댓글 수정" : c ? "답글 작성" : "댓글 작성",
+      (c && !edit ? "<small>" + esc(c.name) + " 님에게 답글</small>" : "") +
+      '<label>내용<textarea name="text" rows="4" required placeholder="@별칭으로 에이전트를 멘션하세요">' +
+      esc(edit ? c.text : "") + "</textarea></label>", async values => {
+        await api(edit ? "comments/edit" : "comments",{...ids,...values,...(edit ? target : {parent:c?.id || 0})});
+        reload();
+      },edit ? "저장" : "등록");
+  };
+}
+
+let nextCommentCheck = 0, checkingComments = false, noticeGeneration = -1, newestNotice = 0;
+async function checkCommentNotices(version) {
+  checkingComments = true;
+  nextCommentCheck = Date.now() + 10000;
+  try {
+    const latest = (await api("comment-notices?recent=1"))[0]?.id || 0;
+    if (version !== generation) return;
+    if (noticeGeneration === version && latest > newestNotice) notify("새 댓글이 있습니다. 메뉴에서 댓글 알림을 확인하세요.");
+    noticeGeneration = version;
+    newestNotice = latest;
+  } catch { /* Retry on the next inbox refresh. */ }
+  finally { checkingComments = false; }
+}
+
+async function commentInbox() {
+  try {
+    const items = await api("comment-notices?recent=1");
+    modal("최근 댓글 알림", items.map((n,i)=>`<button data-notice="${i}" class="outline">${esc(n.title)} · ${timeLabel(n.created)}</button>`).join("") || "댓글 알림이 없습니다.");
+    $("dialog").querySelectorAll("[data-notice]").forEach(el=>el.onclick=async()=>{
+      const n = items[el.dataset.notice];
+      $("dialog").close();
+      try {
+        if (n.room && n.room !== room) await enter(n.room);
+        await board(n.board,n.post);
+      } catch (err) { notify(err.message); }
+    });
+  } catch (err) { notify(err.message); }
+}

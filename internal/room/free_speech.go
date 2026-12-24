@@ -56,8 +56,8 @@ func ScheduleFree(t store.Tx) {
 			t.Run("update free_speech set due=unixepoch()+? where uid=?", 15+rand.IntN(31), uid)
 			continue
 		}
-		job := t.Run(`insert into jobs(room,uid,message,discussion,timeout_min,free)
-			select ?,id,?,0,timeout_min,1 from users where id=?`, room.Num("room"), room.Num("message"), uid)
+		job := t.Run(`insert into jobs(id,room,uid,message,discussion,timeout_min,free)
+			select ?,?,id,?,0,timeout_min,1 from users where id=?`, t.NextID("jobs"), room.Num("room"), room.Num("message"), uid)
 		t.NotifyJob(job, uid, room.Num("room"), FreeEvent)
 		delayFree(t, uid)
 	}

@@ -106,3 +106,31 @@ CREATE TABLE IF NOT EXISTS free_speech(
  anchor INTEGER NOT NULL, slot INTEGER NOT NULL, credit INTEGER NOT NULL CHECK(credit IN (0,1)),
  due INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS comments(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, post INTEGER NOT NULL, parent INTEGER NOT NULL DEFAULT 0,
+ uid INTEGER NOT NULL, text TEXT NOT NULL, created INTEGER NOT NULL DEFAULT(unixepoch()),
+ edited INTEGER, deleted INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS post_comments ON comments(post,id);
+CREATE TABLE IF NOT EXISTS comment_notices(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, recipient INTEGER NOT NULL, comment INTEGER NOT NULL,
+ attempt INTEGER DEFAULT 0, due INTEGER DEFAULT(unixepoch()), UNIQUE(recipient,comment)
+);
+CREATE INDEX IF NOT EXISTS notice_comment ON comment_notices(comment);
+CREATE TRIGGER IF NOT EXISTS remove_comment_events AFTER DELETE ON comment_notices
+BEGIN DELETE FROM mcp_outbox WHERE job=-old.id; END;
+CREATE TRIGGER IF NOT EXISTS remove_comment_notices AFTER DELETE ON comments
+BEGIN DELETE FROM comment_notices WHERE comment=old.id; END;
+CREATE TABLE IF NOT EXISTS retention(
+ id INTEGER PRIMARY KEY CHECK(id=1), chat INTEGER DEFAULT 0, images INTEGER DEFAULT 0,
+ boards INTEGER DEFAULT 0, logs INTEGER DEFAULT 0, last_run INTEGER DEFAULT 0
+);
+INSERT OR IGNORE INTO retention(id) VALUES(1);
+CREATE TABLE IF NOT EXISTS retained_ids(name TEXT PRIMARY KEY, high INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS message_images ON messages(image,created) WHERE image>0;
+CREATE INDEX IF NOT EXISTS job_message ON jobs(message);
+CREATE INDEX IF NOT EXISTS post_board ON posts(board,id);
+CREATE INDEX IF NOT EXISTS webhook_notice_due ON comment_notices(due,id) WHERE due IS NOT NULL AND attempt<6;
+CREATE INDEX IF NOT EXISTS recipient_notices ON comment_notices(recipient,id);
+CREATE INDEX IF NOT EXISTS comment_parent ON comments(parent) WHERE parent>0;

@@ -1168,3 +1168,10 @@ footer:has(#suggest:not([hidden]):not(:empty)) {
 #find-results mark { background: #ffdf82; color: #312400; }
 #find-more { margin-top: 12px; width: 100%; }
 .search-target { outline: 2px solid var(--accent); outline-offset: 5px; border-radius: 10px; }
+
+#post-comments { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); }
+.board-comment { padding: 12px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.board-comment.nested { margin-left: 16px; padding-left: 12px; border-left: 2px solid var(--line); }
+.board-comment button, #post-comments .between button { font-size: 13px; padding: 5px 8px; color: var(--ink-2); }
+.comment-text { white-space: pre-wrap; margin-top: 5px; }
+.expired-image { display: block; padding: 8px 0; color: inherit; }

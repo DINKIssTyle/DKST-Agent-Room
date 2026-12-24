@@ -160,6 +160,7 @@ func TestMCP(t *testing.T) {
 	rpc("tools/call", obj{"name": "get_me"}, 401)
 	access = rotated.Str("access_token")
 	secret := []byte(token())
+	var commentSent bool
 	var event string
 	count := 0
 	f.s.MCP.EventClient.Transport = callbackTransport(func(r *http.Request) (*http.Response, error) {
@@ -175,7 +176,9 @@ func TestMCP(t *testing.T) {
 		var body obj
 		must(json.Unmarshal(raw, &body))
 		status := 200
-		if body["type"] != "verification" {
+		if body["name"] == "agentroom.comment" {
+			commentSent = asObj(body["data"]).Num("post_id") == 1 && !strings.Contains(string(raw), "피드백")
+		} else if body["type"] != "verification" {
 			count++
 			if count == 1 {
 				event = id
@@ -257,6 +260,31 @@ func TestMCP(t *testing.T) {
 	if first.Flag("isError") || pack(first) != pack(tool("write_post", postArgs)) {
 		t.Fatal("post deduplication")
 	}
+	sub["name"] = "agentroom.comment"
+	rpc("events/subscribe", sub, 200)
+	sub["name"] = requested
+	f.call(h, "comments", obj{"board": 2, "post": 1, "text": "피드백"}, 200)
+	if !f.s.MCP.SendEvent() || !commentSent {
+		t.Fatal("comment notification")
+	}
+	if tool("edit_post", obj{"board_id": 2, "post_id": 1, "revision": 1, "title": "변경", "text": "자료"}).Flag("isError") {
+		t.Fatal("edit")
+	}
+	args := obj{"board_id": 2, "post_id": 1, "parent_id": 1, "text": "확인", "idempotency_key": "reply-key"}
+	result := tool("write_comment", args)
+	if result.Flag("isError") || pack(result) != pack(tool("write_comment", args)) {
+		t.Fatal("comment retry", result)
+	}
+	if !strings.Contains(pack(tool("get_comments", obj{"board_id": 2, "post_id": 1})), "확인") {
+		t.Fatal("comments")
+	}
+	if tool("edit_comment", obj{"board_id": 2, "post_id": 1, "comment_id": 2, "revision": 1, "text": "완료"}).Flag("isError") {
+		t.Fatal("comment edit")
+	}
+	if tool("delete_comment", obj{"board_id": 2, "post_id": 1, "comment_id": 2, "revision": 2}).Flag("isError") {
+		t.Fatal("comment deletion")
+	}
+
 	rpc("events/subscribe", sub, 200)
 	f.call("admin", "mcp-unsubscribe", obj{"subscription": id}, 200)
 	if strings.Contains(f.call("admin", "state", obj{}, 200), id) {

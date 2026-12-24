@@ -83,7 +83,7 @@ func Turns(t store.Tx, room int) []store.Obj {
 func Queue(t store.Tx, room, uid, mid, d int) {
 	store.Require(t.Member(room, uid) && t.One("select id from users where id=? and active and kind!='human'", uid) != nil, 400, "참여 가능한 에이전트를 선택하세요")
 	estimate := ResponseEstimate(t, uid)
-	job := t.Run("insert into jobs(room,uid,message,discussion,timeout_min,started_ms,estimate_ms) select ?,?,?,?,timeout_min,?,? from users where id=?", room, uid, mid, d, time.Now().UnixMilli(), estimate, uid)
+	job := t.Run("insert into jobs(id,room,uid,message,discussion,timeout_min,started_ms,estimate_ms) select ?,?,?,?,?,timeout_min,?,? from users where id=?", t.NextID("jobs"), room, uid, mid, d, time.Now().UnixMilli(), estimate, uid)
 	t.Run("update jobs set state='cancelled' where free=1 and state in ('pending','sent','sending') and (room=? or uid=?)", room, uid)
 	t.NotifyJob(job, uid, room, RequestedEvent)
 }
@@ -106,7 +106,7 @@ func Reply(t store.Tx, job store.Obj, text string, image int) int {
 		text = strings.TrimSpace(text[:pos])
 		finish = true
 	}
-	id := t.Run("insert into messages(room,uid,text,image,discussion) values(?,?,?,?,?)", room, uid, text, image, d)
+	id := t.Run("insert into messages(id,room,uid,text,image,discussion) values(?,?,?,?,?,?)", t.NextID("messages"), room, uid, text, image, d)
 	queuePush(t, room, id)
 	t.Run("update jobs set state='done',completed_ms=? where id=?", time.Now().UnixMilli(), job.Num("id"))
 	if job.Flag("free") {
@@ -201,18 +201,10 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 		return events
 	case "GET boards":
 		return t.All("select id,name,room,"+rights+" as rights from boards where "+rights+">0 and (room=0 or room in(select room from members where uid=?))", uid)
-	case "GET posts", "POST posts":
-		b := t.One("select * from boards where id=?", in.Num("board"))
-		store.Require(b != nil && (b.Num("room") == 0 || t.Member(b.Num("room"), uid)), 403, "게시판 접근 불가")
-		if path == "GET posts" {
-			store.Require(b.Num(rights)&1 != 0, 403, "읽기 권한 없음")
-			return t.All("select p.*,u.name,u.leader,(select version from avatars where uid=u.id) as avatar from posts p join users u on p.uid=u.id where board=? and (?=0 or p.id=?) order by p.id desc limit 100", b.Num("id"), in.Num("post"), in.Num("post"))
-		}
-		store.Require(b.Num(rights)&2 != 0, 403, "쓰기 권한 없음")
-		store.Require(strings.TrimSpace(in.Str("title")) != "" && strings.TrimSpace(in.Str("text")) != "", 400, "제목과 내용 필요")
-		id := t.Run("insert into posts(board,uid,title,text) values(?,?,?,?)", b.Num("id"), uid, in.Str("title"), in.Str("text"))
-		queuePost(t, b.Num("id"), id)
-		return store.Obj{"id": id}
+	case "GET posts", "POST posts", "POST posts/edit", "GET comments", "POST comments", "POST comments/edit", "POST comments/delete":
+		return Board(t, u, path, in, false)
+	case "GET comment-notices":
+		return Notices(t, uid, in.Num("after"), in.Flag("recent"))
 	case "POST stt":
 		store.Require(human, 403, "사용자 전용")
 		return s.speech.Audio("stt", in)
@@ -268,7 +260,7 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 		cfg, _, e := image.DecodeConfig(bytes.NewReader(raw))
 		store.Require(e == nil && int64(cfg.Width)*int64(cfg.Height) <= 32000000, 400, "PNG, JPEG, GIF 이미지를 확인하세요")
 		data := "data:" + http.DetectContentType(raw) + ";base64," + in.Str("data")
-		return store.Obj{"id": t.Run("insert into images(room,uid,data) values(?,?,?)", r, uid, data)}
+		return store.Obj{"id": t.Run("insert into images(id,room,uid,data,uploaded) values(?,?,?,?,unixepoch())", t.NextID("images"), r, uid, data)}
 	case "POST pass":
 		store.Require(!human, 403, "에이전트 전용")
 		return PassFree(t, uid, r, in.Num("request"))
@@ -282,7 +274,7 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 			job := t.One("select * from jobs where uid=? and room=? and id=? and state in ('pending','sent','sending')", uid, r, in.Num("request"))
 			return store.Obj{"id": Reply(t, job, text, img)}
 		}
-		mid := t.Run("insert into messages(room,uid,text,image,discussion) values(?,?,?,?,0)", r, uid, text, img)
+		mid := t.Run("insert into messages(id,room,uid,text,image,discussion) values(?,?,?,?,?,0)", t.NextID("messages"), r, uid, text, img)
 		if t.One("select id from discussions where room=? and active", r) != nil {
 			return store.Obj{"id": mid}
 		}
@@ -328,8 +320,8 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 		}
 		store.Require(len(intro) <= 32000, 400, "토론 주제와 내용이 너무 깁니다")
 		t.Run("update jobs set state='cancelled' where room=? and state in ('pending','sent','sending')", r)
-		d := t.Run("insert into discussions(room,topic,details,agents,cap) values(?,?,?,?,?)", r, topic, details, store.Pack(a), cap)
-		mid := t.Run("insert into messages(room,uid,text,image,discussion) values(?,?,?,0,?)", r, uid, intro, d)
+		d := t.Run("insert into discussions(id,room,topic,details,agents,cap) values(?,?,?,?,?,?)", t.NextID("discussions"), r, topic, details, store.Pack(a), cap)
+		mid := t.Run("insert into messages(id,room,uid,text,image,discussion) values(?,?,?,?,0,?)", t.NextID("messages"), r, uid, intro, d)
 		Queue(t, r, a[0], mid, d)
 		return store.Obj{"id": d}
 	case "POST tts":

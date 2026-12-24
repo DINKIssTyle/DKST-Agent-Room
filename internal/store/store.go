@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -244,6 +245,21 @@ func Open(dir string, schema []byte) *sql.DB {
 		Must(migration.Commit())
 	}
 	MigrateMCPIssuer(db)
+	for _, col := range []struct{ table, name, definition string }{
+		{"posts", "edited", "integer"}, {"posts", "activity", "integer"},
+		{"posts", "revision", "integer not null default 1"},
+		{"messages", "image_expired", "integer not null default 0"},
+		// A constant ALTER default gives unattached legacy images a grace period
+		// without rewriting every image or growing the WAL during an upgrade.
+		{"images", "uploaded", fmt.Sprintf("integer not null default %d", time.Now().Unix())},
+	} {
+		var n int
+		Must(db.QueryRow("select count(*) from pragma_table_info(?) where name=?", col.table, col.name).Scan(&n))
+		if n == 0 {
+			_, err := db.Exec("alter table " + col.table + " add column " + col.name + " " + col.definition)
+			Must(err)
+		}
+	}
 	for _, table := range []string{"users", "jobs"} {
 		var n int
 		Must(db.QueryRow("select count(*) from pragma_table_info('" + table + "') where name='timeout_min'").Scan(&n))
@@ -289,4 +305,10 @@ func Open(dir string, schema []byte) *sql.DB {
 	create index if not exists room_turns on jobs(room,uid,id) where state in ('pending','sent','sending')`)
 	Must(e)
 	return db
+}
+
+// NextID preserves external references and pagination cursors after retention deletes the last row.
+// Only pass internal table names. The database serializes writers on one connection.
+func (t Tx) NextID(table string) int {
+	return t.One("select max(coalesce((select max(id) from "+table+"),0),coalesce((select high from retained_ids where name=?),0))+1 as id", table).Num("id")
 }

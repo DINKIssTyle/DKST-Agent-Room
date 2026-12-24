@@ -23,6 +23,10 @@ func (s *Server) manage(t store.Tx, p string, in store.Obj) any {
 	id := in.Num("id")
 	name := strings.TrimSpace(in.Str("name"))
 	switch p {
+	case "retention-preview", "retention-save":
+		return retentionSettings(t, in, p == "retention-save")
+	case "board-posts", "board-comments", "board-edit", "board-delete-comment":
+		return room.Board(t, nil, map[string]string{"board-posts": "GET posts", "board-comments": "GET comments", "board-edit": "POST posts/edit", "board-delete-comment": "POST comments/delete"}[p], in, true)
 	case "open-folder":
 		dir := s.Dir
 		if in.Str("folder") == "voices" {
@@ -117,7 +121,7 @@ func (s *Server) manage(t store.Tx, p string, in store.Obj) any {
 		mcpState["recent"] = recent
 		mcpState["registrations"] = registrations
 		mcpState["tunnel"] = s.MCP.TunnelStatus(t)
-		return store.Obj{"mcp": mcpState, "serverLogs": serverLogs, "database": filepath.Join(s.Dir, "room.db"), "voices": s.Speech.VoiceList(), "pushDevices": devices, "running": running, "status": status, "config": t.One("select * from config"), "users": t.All("select f.rate as free_rate,f.credit as free_credit, setup.app,setup.contacted,setup.replied,id,name,kind,timeout_min,voice,(select version from avatars where uid=users.id) as avatar,url,model,prompt,history,budget,vision,active,leader,hash is not null as issued,exists(select 1 from key_copies where uid=users.id) as copyable from users left join free_speech f on f.uid=users.id left join participant_setup setup on setup.uid=users.id where kind!='deleted'"), "rooms": t.All("select * from rooms"), "members": t.All("select * from members"), "boards": t.All("select * from boards"), "speech": s.Speech.Status(), "errors": t.All("select j.id,u.name,j.error from jobs j join users u on u.id=j.uid where state='failed' and u.kind!='deleted' order by j.id desc limit 6")}
+		return store.Obj{"retention": t.One("select * from retention"), "mcp": mcpState, "serverLogs": serverLogs, "database": filepath.Join(s.Dir, "room.db"), "voices": s.Speech.VoiceList(), "pushDevices": devices, "running": running, "status": status, "config": t.One("select * from config"), "users": t.All("select f.rate as free_rate,f.credit as free_credit, setup.app,setup.contacted,setup.replied,id,name,kind,timeout_min,voice,(select version from avatars where uid=users.id) as avatar,url,model,prompt,history,budget,vision,active,leader,hash is not null as issued,exists(select 1 from key_copies where uid=users.id) as copyable from users left join free_speech f on f.uid=users.id left join participant_setup setup on setup.uid=users.id where kind!='deleted'"), "rooms": t.All("select * from rooms"), "members": t.All("select * from members"), "boards": t.All("select * from boards"), "speech": s.Speech.Status(), "errors": t.All("select j.id,u.name,j.error from jobs j join users u on u.id=j.uid where state='failed' and j.error<>'' and u.kind!='deleted' order by j.id desc limit 6")}
 	case "listen":
 		base := ""
 		if in.Str("proxy") == "1" {

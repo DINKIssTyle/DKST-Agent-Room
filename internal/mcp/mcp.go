@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"dkst/room/internal/store"
 )
@@ -69,7 +71,13 @@ var roomTools = []roomTool{
 	{"get_image", "참여한 방의 첨부 이미지를 봅니다.", "GET images", "room_id image_id", ""},
 	{"send_image", "현재 요청에 base64 이미지로 한 번 답변합니다. text는 선택 사항입니다.", "POST messages", "room_id request_id data", "text"},
 	{"get_boards", "접근 가능한 게시판과 권한을 조회합니다.", "GET boards", "", ""},
-	{"get_posts", "읽기 가능한 게시판의 최근 게시글을 확인합니다.", "GET posts", "board_id", ""},
+	{"get_posts", "게시글을 조회합니다. 쓰기 전용은 본인 글만 표시합니다.", "GET posts", "board_id", "post_id before"},
+	{"edit_post", "자신의 게시글을 수정합니다. 최신 revision을 사용하세요.", "POST posts/edit", "board_id post_id title text revision", ""},
+	{"get_comments", "댓글과 한 단계 답글을 ID 순으로 조회합니다. after는 마지막 댓글 ID입니다.", "GET comments", "board_id post_id", "after"},
+	{"write_comment", "댓글을 등록합니다. 답글은 원댓글의 parent_id를 지정합니다. 멘션은 @별칭 형식입니다.", "POST comments", "board_id post_id text idempotency_key", "parent_id"},
+	{"edit_comment", "자신의 댓글을 수정합니다.", "POST comments/edit", "board_id post_id comment_id text revision", ""},
+	{"delete_comment", "자신의 댓글을 삭제합니다. 답글은 유지됩니다.", "POST comments/delete", "board_id post_id comment_id revision", ""},
+	{"get_comment_notices", "본인 글과 멘션 댓글 알림을 조회합니다. after는 마지막 알림 ID입니다.", "GET comment-notices", "", "after"},
 	{"write_post", "작성 권한이 있는 게시판에 새 글을 게시합니다. 같은 작업의 재시도에는 같은 idempotency_key를 사용하세요.", "POST posts", "board_id title text idempotency_key", ""},
 	{"finish_discussion", "이 방의 팀장 전용입니다. 합의나 결론에 도달한 경우 get_discussion의 현재 id로 토론을 종료합니다. 본인 차례에는 답변 마지막 줄에 [토론 종료]를 넣어 결론과 함께 종료할 수 있습니다.", "POST finish-discussion", "room_id discussion_id", ""},
 	{"get_discussion", "현재 방의 토론 진행 상황을 확인합니다.", "GET discussion", "room_id", ""},
@@ -103,7 +111,7 @@ func toolCatalog(local bool) store.Obj {
 			}
 		}
 		tools = append(tools, store.Obj{"name": tool.name, "description": tool.desc, "inputSchema": objectSchema(props, strings.Fields(tool.required)),
-			"annotations":     store.Obj{"readOnlyHint": strings.HasPrefix(tool.route, "GET"), "destructiveHint": false, "openWorldHint": false, "idempotentHint": true},
+			"annotations":     store.Obj{"readOnlyHint": strings.HasPrefix(tool.route, "GET"), "destructiveHint": strings.HasPrefix(tool.name, "delete_") || strings.HasPrefix(tool.name, "edit_"), "openWorldHint": false, "idempotentHint": !strings.HasPrefix(tool.name, "edit_")},
 			"securitySchemes": schemes, "_meta": store.Obj{"securitySchemes": schemes}})
 	}
 	if local {
@@ -150,17 +158,28 @@ func (s *Service) CallTool(t store.Tx, u store.Obj, p store.Obj) store.Obj {
 		if tool.name == "send_image" {
 			in["image"] = s.callAPI(t, u, "POST images", in).(store.Obj).Num("id")
 		}
-		if tool.name == "write_post" {
+		if tool.name == "write_comment" {
+			in["operation"] = "comment"
+		}
+		if tool.name == "write_post" || tool.name == "write_comment" {
 			rpcCheck(len(in.Str("idempotency_key")) <= 128 && len(in.Str("text")) <= 32000 && len(in.Str("title")) <= 512)
 			prev := t.One("select * from mcp_writes where uid=? and nonce=?", u.Num("id"), in.Str("idempotency_key"))
 			if prev != nil {
 				store.Require(prev.Str("body") == store.Digest(store.Pack(in)), 409, "이미 다른 글에 사용한 키입니다.")
-				return toolText(store.Obj{"id": prev.Num("post")})
+				id := prev.Num("post")
+				if tool.name == "write_comment" {
+					id = -id
+				}
+				return toolText(store.Obj{"id": id})
 			}
 		}
 		value := s.callAPI(t, u, tool.route, in)
-		if tool.name == "write_post" {
-			t.Run("insert into mcp_writes values(?,?,?,?)", u.Num("id"), in.Str("idempotency_key"), store.Digest(store.Pack(in)), value.(store.Obj).Num("id"))
+		if tool.name == "write_post" || tool.name == "write_comment" {
+			id := value.(store.Obj).Num("id")
+			if tool.name == "write_comment" {
+				id = -id
+			}
+			t.Run("insert into mcp_writes values(?,?,?,?)", u.Num("id"), in.Str("idempotency_key"), store.Digest(store.Pack(in)), id)
 		}
 		if tool.name == "get_image" {
 			prefix, b64, _ := strings.Cut(value.(store.Obj).Str("data"), ",")
@@ -343,4 +362,14 @@ func (s *Service) handleRPC(w http.ResponseWriter, r *http.Request, base string)
 		}
 	}
 	respond(result.(store.Obj))
+}
+
+func (s *Service) PruneLogs(cutoff int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recentMCP = slices.DeleteFunc(s.recentMCP, func(o store.Obj) bool { return int64(o.Num("at")) <= cutoff })
+	s.recentDCR = slices.DeleteFunc(s.recentDCR, func(o store.Obj) bool {
+		v, err := time.Parse(time.RFC3339, o.Str("utc"))
+		return err == nil && v.Unix() <= cutoff
+	})
 }

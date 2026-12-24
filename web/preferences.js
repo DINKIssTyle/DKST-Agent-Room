@@ -138,6 +138,7 @@ function captureClone(node, articles) {
     clone.append(...articles.map(el => el.cloneNode(true)));
   } else {
     clone.querySelector(".post-detail-top").remove();
+    clone.querySelector("#post-comments")?.remove();
   }
   return clone;
 }

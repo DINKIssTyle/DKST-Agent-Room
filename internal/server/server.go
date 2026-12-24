@@ -306,7 +306,9 @@ func Run(assets fs.FS, trayIcon, darkTrayIcon []byte) {
 	}
 	defer s.MCP.StopTunnel()
 	s.MCP.ResumeTunnel()
+	go s.retentionLoop()
 	go s.Room.Dispatch()
+	go s.Room.CommentLoop()
 	go s.Room.PushLoop()
 	go s.MCP.EventLoop()
 	win = app.Window.NewWithOptions(application.WebviewWindowOptions{Title: appName, Width: 780, Height: 580, MinWidth: 640, MinHeight: 480, URL: "/"})
