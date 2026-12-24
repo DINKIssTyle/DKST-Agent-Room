@@ -252,6 +252,12 @@ func Open(dir string, schema []byte) *sql.DB {
 			Must(e)
 		}
 	}
+	var hasPost int
+	Must(db.QueryRow("select count(*) from pragma_table_info('push_queue') where name='post'").Scan(&hasPost))
+	if hasPost == 0 {
+		_, e = db.Exec("alter table push_queue add column post integer")
+		Must(e)
+	}
 	var hasEventName int
 	Must(db.QueryRow("select count(*) from pragma_table_info('mcp_subs') where name='event_name'").Scan(&hasEventName))
 	if hasEventName == 0 {

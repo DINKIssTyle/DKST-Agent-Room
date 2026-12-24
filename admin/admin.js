@@ -832,7 +832,12 @@ function pushDevices(devices) {
   const rows = devices.map(d => {
     const result = !d.last_attempt ? "아직 전송 기록 없음" :
       date(d.last_attempt) + " · " + (d.status >= 200 && d.status < 300 ? "푸시 서비스 접수" : d.status ? "전송 실패 (HTTP " + d.status + ")" : "연결 실패");
-    const mode = d.foreground ? "현재 방도 알림" : "보고 있는 방 제외";
+    const mode = [
+      d.chat && (d.foreground ? "채팅 전체" : "보고 있는 방 제외"),
+      d.board_mode === "all" && "전체 게시판",
+      d.board_mode === "selected" && "선택한 게시판",
+      d.start_time ? esc(d.start_time + "–" + d.end_time + " (" + d.zone + ")") : "24시간",
+    ].filter(Boolean).join(" · ");
     return '<div class="item push-row"><div class="grow"><strong>' + esc(d.name) +
       '</strong> · ' + esc(d.label || "PWA 기기") + ' <small>#' + d.id + '</small>' +
       '<div><small>' + mode + (d.registered ? " · 등록 " + date(d.registered) : "") + '</small></div>' +

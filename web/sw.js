@@ -1,5 +1,5 @@
 const scopeURL = self.registration.scope;
-const cacheName = "dkst-room-shell-v24:" + scopeURL;
+const cacheName = "dkst-room-shell-v25:" + scopeURL;
 self.addEventListener("install", (e) =>
   e.waitUntil(
     caches
@@ -42,6 +42,7 @@ self.addEventListener("fetch", (e) => {
 });
 
 self.addEventListener("activate", (e) => {
+  e.waitUntil(caches.delete("dkst-room-shell-v24:" + scopeURL));
   e.waitUntil(caches.delete("dkst-room-shell-v15:" + scopeURL));
   e.waitUntil(caches.delete("dkst-room-shell-v14:" + scopeURL));
   e.waitUntil(caches.delete("dkst-room-shell-v13:" + scopeURL));
@@ -61,19 +62,27 @@ self.addEventListener("activate", (e) => {
 
 self.addEventListener("push", (event) => {
   const data = event.data.json();
+  // Push services can hold an accepted notification while a device is offline.
+  if (data.start_time) {
+    const clock = new Intl.DateTimeFormat("en-GB", {
+      timeZone: data.zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).format(new Date());
+    const { start_time: start, end_time: end } = data;
+    if (start < end ? clock < start || clock >= end : clock < start && clock >= end) return;
+  }
   event.waitUntil(
     self.registration.showNotification(data.title, {
-      body: data.agent + " 에이전트가 새 메시지를 보냈습니다.",
+      body: data.post ? "새 게시물이 등록되었습니다." : data.agent + " 에이전트가 새 메시지를 보냈습니다.",
       icon: new URL("icon-192.png", scopeURL).href,
-      tag: scopeURL + "message-" + data.message,
-      data: { room: data.room },
+      tag: scopeURL + (data.post ? "post-" + data.post : "message-" + data.message),
+      data: { room: data.room, board: data.board, post: data.post },
     }),
   );
 });
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const room = event.notification.data.room;
+  const { room, board, post } = event.notification.data;
   event.waitUntil(
     (async () => {
       const url = new URL(scopeURL);
@@ -84,9 +93,13 @@ self.addEventListener("notificationclick", (event) => {
       const tab = windows.find((c) => new URL(c.url).pathname === url.pathname);
       if (tab) {
         await tab.focus();
-        tab.postMessage({ type: "open-room", room });
+        tab.postMessage({ type: "open-room", room, board, post });
       } else {
         url.searchParams.set("room", room);
+        if (board) {
+          url.searchParams.set("board", board);
+          url.searchParams.set("post", post);
+        }
         await self.clients.openWindow(url.href);
       }
     })(),

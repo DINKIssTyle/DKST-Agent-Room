@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	_ "time/tzdata"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 
@@ -35,7 +36,7 @@ func pushSettings(t store.Tx, uid int, in store.Obj) any {
 			t.Run("insert into push_keys values(1,?,?)", private, public)
 			keys = store.Obj{"public": public}
 		}
-		keys["settings"] = t.One("select foreground,label from push_devices join push_info using(device) where uid=? and device=?", uid, device)
+		keys["settings"] = t.One("select foreground,label,chat,board_mode,board_ids,start_time,end_time,zone from push_devices join push_info using(device) join push_options using(device) where uid=? and device=?", uid, device)
 		return keys
 	case "off":
 		t.Run("delete from push_devices where uid=? and device=?", uid, device)
@@ -59,6 +60,7 @@ func pushSettings(t store.Tx, uid int, in store.Obj) any {
 			store.Require(t.One("select count(*) as n from push_devices where uid=?", uid).Num("n") < 20, 400, "계정당 알림 기기는 최대 20개입니다.")
 			t.Run("insert into push_devices(device,uid,endpoint,origin,auth,dh,foreground) values(?,?,?,?,?,?,?)", device, uid, endpoint, origin.String(), in.Str("auth"), in.Str("p256dh"), in.Flag("foreground"))
 		}
+		savePushOptions(t, uid, device, in)
 		if _, ok := in["label"]; ok {
 			t.Run("update push_info set label=? where device=?", label, device)
 		}
@@ -68,11 +70,96 @@ func pushSettings(t store.Tx, uid int, in store.Obj) any {
 	return store.Obj{"ok": true}
 }
 
+func savePushOptions(t store.Tx, uid int, device string, in store.Obj) {
+	mode := in.Str("board_mode")
+	// Earlier clients only configure chat.
+	if mode == "" {
+		return
+	}
+	chat := in.Flag("chat")
+	store.Require(mode == "off" || mode == "all" || mode == "selected", 400, "게시판 알림 설정 오류")
+	store.Require(chat || mode != "off", 400, "알림 종류를 선택하세요.")
+	ids := []int{}
+	if mode == "selected" {
+		ids = store.IDs(in["board_ids"])
+		count := t.One(`select count(*) as n from boards where id in (select value from json_each(?))
+     and (human & 1)=1 and (room=0 or room in (select room from members where uid=?))`, store.Pack(ids), uid)
+		store.Require(len(ids) > 0 && count.Num("n") == len(ids), 400, "읽을 수 있는 게시판을 선택하세요.")
+	}
+	start, end, zone := in.Str("start_time"), in.Str("end_time"), in.Str("zone")
+	if start != "" || end != "" {
+		_, a := time.Parse("15:04", start)
+		_, b := time.Parse("15:04", end)
+		store.Require(a == nil && b == nil && len(start) == 5 && len(end) == 5 && start != end, 400, "시작과 종료 시각을 다르게 지정하세요.")
+		_, err := time.LoadLocation(zone)
+		store.Require(zone != "" && zone != "Local" && err == nil, 400, "기기 시간대를 확인하세요.")
+	} else {
+		zone = ""
+	}
+	t.Run("update push_options set chat=?,board_mode=?,board_ids=?,start_time=?,end_time=?,zone=? where device=?", chat, mode, store.Pack(ids), start, end, zone, device)
+}
+
+// A window includes its first minute and excludes its last. Empty means all day.
+func pushAllowed(o store.Obj, now time.Time) bool {
+	start, end := o.Str("start_time"), o.Str("end_time")
+	if start == "" {
+		return true
+	}
+	loc, err := time.LoadLocation(o.Str("zone"))
+	if err != nil {
+		return false
+	}
+	clock := now.In(loc).Format("15:04")
+	if start > end {
+		return clock >= start || clock < end
+	}
+	return clock >= start && clock < end
+}
+
+const boardEligible = `(b.human & 1)=1 and (b.room=0 or exists(select 1 from members m where m.room=b.room and m.uid=p.uid))
+ and (o.board_mode='all' or (o.board_mode='selected' and b.id in (select value from json_each(o.board_ids))))`
+
 func queuePush(t store.Tx, room, message int) {
-	t.Run(`insert into push_queue(device,uid,message)
- select p.device,p.uid,? from push_devices p join members m on p.uid=m.uid
- join users u on u.id=p.uid where m.room=? and u.active and u.kind='human'
- and (p.foreground=1 or p.viewing<>m.room or p.seen<unixepoch()-15)`, message, room)
+	devices := t.All(`select p.device,p.uid,o.start_time,o.end_time,o.zone from push_devices p join push_options o using(device)
+ join members m on p.uid=m.uid where m.room=? and o.chat
+ and (p.foreground=1 or p.viewing<>m.room or p.seen<unixepoch()-15)`, room)
+	enqueueDevices(t, devices, message, nil)
+}
+
+func queuePost(t store.Tx, board, post int) {
+	devices := t.All(`select p.device,p.uid,o.start_time,o.end_time,o.zone from push_devices p join push_options o using(device)
+ join boards b on b.id=? where `+boardEligible, board)
+	enqueueDevices(t, devices, nil, post)
+}
+
+func enqueueDevices(t store.Tx, devices []store.Obj, message, post any) {
+	now := time.Now()
+	for _, d := range devices {
+		if pushAllowed(d, now) {
+			t.Run("insert into push_queue(device,uid,message,post) values(?,?,?,?)", d.Str("device"), d.Num("uid"), message, post)
+		}
+	}
+}
+
+// Check current permissions and preferences immediately before each attempt.
+func pendingPush(t store.Tx, id int) store.Obj {
+	v := t.One(`select i.id as registration,q.id,q.attempts,q.message,q.post,p.device,p.endpoint,p.origin,p.auth,p.dh,k.private,k.public,
+ o.start_time,o.end_time,o.zone,coalesce(b.room,r.id) as room,coalesce(b.name,r.name) as title,
+ b.id as board,a.name as agent,c.public_url
+ from push_queue q join push_devices p on p.device=q.device and p.uid=q.uid
+ join push_info i on i.device=p.device join push_options o on o.device=p.device
+ join users u on u.id=p.uid and u.active and u.kind='human'
+ left join messages m on m.id=q.message left join rooms r on r.id=m.room
+ left join posts x on x.id=q.post left join boards b on b.id=x.board
+ join users a on a.id=coalesce(m.uid,x.uid)
+ cross join push_keys k cross join config c where q.id=? and (
+ (o.chat and m.created>unixepoch()-300 and exists(select 1 from members where uid=p.uid and room=r.id))
+ or (x.created>unixepoch()-300 and `+boardEligible+`))`, id)
+	if v == nil || !pushAllowed(v, time.Now()) || !ValidPushEndpoint(v.Str("endpoint")) {
+		t.Run("delete from push_queue where id=?", id)
+		return nil
+	}
+	return v
 }
 
 var pushClient = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -97,25 +184,16 @@ func (s *Service) SendPending(client webpush.HTTPClient) {
 		}
 	}()
 	items := store.Transaction(s.db, func(t store.Tx) any {
-		t.Run(`delete from push_queue where not exists(select 1 from messages m join members b on b.room=m.room
-   where m.id=push_queue.message and b.uid=push_queue.uid and m.created>unixepoch()-300)`)
-		return t.All(`select i.id as registration,q.id,q.attempts,q.message,p.device,p.endpoint,p.origin,p.auth,p.dh,k.private,k.public,
-   r.id as room,r.name as title,a.name as agent,c.public_url
-   from push_queue q join push_devices p on p.device=q.device and p.uid=q.uid
-   join push_info i on i.device=p.device join messages m on m.id=q.message join users a on a.id=m.uid join rooms r on r.id=m.room
-   cross join push_keys k cross join config c where q.due<=unixepoch() order by q.id limit 16`)
+		return t.All("select id from push_queue where due<=unixepoch() order by id limit 16")
 	}).([]store.Obj)
-	for _, v := range items {
+	for _, item := range items {
 		select {
 		case <-s.done:
 			return
 		default:
 		}
-		if !ValidPushEndpoint(v.Str("endpoint")) {
-			continue
-		}
-		var live int
-		if s.db.QueryRow(`select 1 from push_queue q join members m on m.uid=q.uid where q.id=? and m.room=?`, v.Num("id"), v.Num("room")).Scan(&live) != nil {
+		v := store.Transaction(s.db, func(t store.Tx) any { return pendingPush(t, item.Num("id")) }).(store.Obj)
+		if v == nil {
 			continue
 		}
 		sub := webpush.Subscription{Endpoint: v.Str("endpoint"), Keys: webpush.Keys{Auth: v.Str("auth"), P256dh: v.Str("dh")}}
@@ -124,6 +202,12 @@ func (s *Service) SendPending(client webpush.HTTPClient) {
 			contact = v.Str("origin")
 		}
 		payload := store.Obj{"room": v.Num("room"), "message": v.Num("message"), "title": v.Str("title"), "agent": v.Str("agent")}
+		if v.Num("post") > 0 {
+			payload = store.Obj{"title": v.Str("title"), "board": v.Num("board"), "post": v.Num("post"), "room": v.Num("room")}
+		}
+		if v.Str("start_time") != "" {
+			payload["start_time"], payload["end_time"], payload["zone"] = v.Str("start_time"), v.Str("end_time"), v.Str("zone")
+		}
 		res, err := webpush.SendNotification([]byte(store.Pack(payload)), &sub, &webpush.Options{HTTPClient: client, Subscriber: contact, VAPIDPrivateKey: v.Str("private"), VAPIDPublicKey: v.Str("public"), TTL: 300})
 		status := 0
 		if err == nil {

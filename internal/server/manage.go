@@ -109,9 +109,9 @@ func (s *Server) manage(t store.Tx, p string, in store.Obj) any {
 		serverLogs := append([]store.Obj{}, s.recentServerLogs...)
 		s.mu.Unlock()
 		recent, registrations := s.MCP.Recent()
-		devices := t.All(`select i.id,i.label,i.registered,i.last_attempt,i.status,p.uid,u.name,p.foreground,
+		devices := t.All(`select i.id,i.label,i.registered,i.last_attempt,i.status,p.uid,u.name,p.foreground,o.chat,o.board_mode,o.start_time,o.end_time,o.zone,
 			(select count(*) from push_queue q where q.device=p.device) as pending
-			from push_info i join push_devices p using(device) join users u on u.id=p.uid
+			from push_info i join push_devices p using(device) join push_options o using(device) join users u on u.id=p.uid
 			order by u.name,i.id desc`)
 		mcpState := mcp.Status(t)
 		mcpState["recent"] = recent

@@ -12,6 +12,7 @@ const chatOptions = {
   theme: { label: "테마", choices: { auto: "자동 · 기기 설정", light: "라이트", dark: "다크" }, initial: "auto" },
   size: { label: "대화 글자 크기", choices: { 13: "작게 · 13px", 15: "기본 · 15px", 17: "크게 · 17px", 19: "더 크게 · 19px", 22: "아주 크게 · 22px" }, initial: "15" },
   captureScale: { label: "스크롤 캡처 해상도", choices: { 1: "1× · 표준", 2: "2× · 레티나 (고해상도)" }, initial: "1" },
+  captureFormat: { label: "스크롤 캡처 형식", choices: { png: "PNG", webp: "WebP" }, initial: "png" },
   autoplay: { label: "새 응답 TTS 자동 재생", choices: { off: "끄기", on: "켜기" }, initial: "off", speech: true },
   quality: { label: "서버 TTS 전송 품질", choices: { f32: "원본 · 32비트 PCM", s16: "표준 · 16비트 PCM (50%)", mulaw: "절약 · 8비트 μ-law (25%)" }, initial: "s16", speech: true },
   sttEngine: { label: "음성 입력(STT) 엔진", choices: { browser: "브라우저 STT (기본)", server: "서버 STT (Cohere)" }, initial: "browser", speech: true },
@@ -124,17 +125,26 @@ function captureHeight(width, scale) {
   return Math.floor(Math.min(15000 / scale, 14000000 / (width * scale * scale)));
 }
 
-async function captureChat(articles, start, end, scale) {
-  const node = $("messages");
+function captureClone(node, articles) {
   const width = node.offsetWidth;
-  const clone = node.cloneNode(false);
+  const clone = node.cloneNode(!articles);
   clone.removeAttribute("id");
   Object.assign(clone.style, {
     position: "fixed", top: "0", left: -width * 2 + "px", width: width + "px",
-    paddingBlock: "18px", display: "flex", flexDirection: "column",
     background: getComputedStyle(document.documentElement).getPropertyValue("--bg"),
   });
-  clone.append(...articles.map(el => el.cloneNode(true)));
+  if (articles) {
+    Object.assign(clone.style, { paddingBlock: "18px", display: "flex", flexDirection: "column" });
+    clone.append(...articles.map(el => el.cloneNode(true)));
+  } else {
+    clone.querySelector(".post-detail-top").remove();
+  }
+  return clone;
+}
+
+async function captureImage(source, start, end, scale, format) {
+  const clone = source.cloneNode(true);
+  const width = parseInt(clone.style.width, 10);
   document.body.append(clone);
   try {
     await Promise.all([...clone.querySelectorAll("img")].map(img => img.decode()));
@@ -142,9 +152,11 @@ async function captureChat(articles, start, end, scale) {
     const height = Math.floor(end * clone.scrollHeight) - y;
     if (height > captureHeight(width, scale)) throw Error("화면 크기가 변경되었습니다. 내보내기를 다시 열어 주세요.");
     const canvas = await html2canvas(clone, { scale, logging: false, height, width, y });
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+    const mime = "image/" + format;
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, mime, 0.95));
     canvas.width = canvas.height = 0;
     if (!blob) throw Error("이미지를 만들 수 없습니다.");
+    if (blob.type !== mime) throw Error("이 브라우저는 WebP 저장을 지원하지 않습니다. 채팅 설정에서 PNG를 선택하세요.");
     return blob;
   } finally {
     clone.remove();
@@ -209,23 +221,46 @@ async function exportDialog() {
     }
     if (!articles[0].isConnected || activeBoard || $("dialog").open) return;
   }
-  const option = chatOptions.captureScale;
   const title = $("title").textContent;
-  const name = title.replace(/[\\/:*?"<>|]/g, "_") + "-" + new Date().toISOString().slice(0, 10);
-  modal("대화 내보내기",
-    "<p>현재 불러온 메시지 " + articles.length + "개를 저장합니다.</p>" +
-    ($("older") || paused ? "<p>현재 표시 범위 밖의 대화는 포함되지 않습니다. 최대 200개씩 저장할 수 있습니다.</p>" : "") +
+  showExport({
+    title, node: timelineNode, articles,
+    markdownText: () => formatMarkdownExport(title, articles.map(el => ({
+      m: messageData.get(el),
+      photo: el.querySelector(".photo")?.src || "",
+    }))),
+  });
+}
+
+function exportPost(post) {
+  const date = new Date(post.created * 1000).toLocaleString("ko-KR");
+  showExport({
+    title: post.title, node: document.querySelector(".post-detail"),
+    markdownText: () => `# ${post.title}\n\n> ${post.name} · ${date}\n\n${post.text}\n`,
+  });
+}
+
+function showExport({ title, node, articles, markdownText }) {
+  const option = chatOptions.captureScale;
+  const format = preferences.captureFormat;
+  const source = captureClone(node, articles);
+  document.body.append(source);
+  const pageHeight = source.scrollHeight;
+  const pageWidth = source.offsetWidth;
+  source.remove();
+  const name = Array.from(title).slice(0, 60).join("").replace(/[\\/:*?"<>|]/g, "_") + "-" + new Date().toISOString().slice(0, 10);
+  const summary = articles
+    ? "<p>현재 불러온 메시지 " + articles.length + "개를 저장합니다.</p>" +
+      ($("older") || paused ? "<p>현재 표시 범위 밖의 대화는 포함되지 않습니다. 최대 200개씩 저장할 수 있습니다.</p>" : "")
+    : "<p>" + esc(title) + "</p>";
+  modal(articles ? "대화 내보내기" : "게시물 내보내기",
+    summary +
     '<div class="stack"><button class="outline" id="save-md">마크다운 원문 (.md)</button>' +
     select("exportScale", option.label, option.choices, preferences.captureScale) +
     '<small>2×는 가로와 세로가 각각 두 배입니다. 메모리가 부족하면 1×를 선택하세요.</small>' +
     '<div id="capture-pages" class="stack"></div>' +
-    '<small>대화는 서버에 자동 만료 없이 보관되며 100개씩 표시됩니다.</small></div>');
+    (articles ? "<small>대화는 서버에 자동 만료 없이 보관되며 100개씩 표시됩니다.</small>" : "") + "</div>");
   $("save-md").onclick = () => {
-    const items = articles.map(el => ({
-      m: messageData.get(el),
-      photo: el.querySelector(".photo")?.src || "",
-    }));
-    const md = formatMarkdownExport(title, items);
+    const md = markdownText();
     downloadChat(new Blob([md], { type: "text/markdown;charset=utf-8" }), name + ".md");
     $("dialog").close();
   };
@@ -233,22 +268,22 @@ async function exportDialog() {
   const list = $("capture-pages");
   picker.onchange = () => {
     const scale = Number(picker.value);
-    const pages = Math.ceil((timelineNode.scrollHeight + 36) / captureHeight(timelineNode.offsetWidth, scale));
-    list.innerHTML = (pages > 1 ? "<small>긴 대화는 " + pages + "장으로 나눕니다. 저장할 구간을 선택하세요.</small>" : "") +
+    const pages = Math.ceil(pageHeight / captureHeight(pageWidth, scale));
+    list.innerHTML = (pages > 1 ? "<small>긴 내용은 " + pages + "장으로 나눕니다. 저장할 구간을 선택하세요.</small>" : "") +
       Array.from({ length: pages }, (_, i) =>
-        '<button class="primary save-png" data-page="' + i + '">프로필 포함 스크롤 캡처 ' +
-        (pages > 1 ? (i + 1) + "/" + pages + " " : "") + "(.png)</button>").join("");
-    const buttons = list.querySelectorAll(".save-png");
+        '<button class="primary save-image" data-page="' + i + '">프로필 포함 스크롤 캡처 ' +
+        (pages > 1 ? (i + 1) + "/" + pages + " " : "") + "(." + format + ")</button>").join("");
+    const buttons = list.querySelectorAll(".save-image");
     for (const btn of buttons) btn.onclick = async () => {
       const page = Number(btn.dataset.page);
       picker.disabled = true;
       buttons.forEach(b => b.disabled = true);
       try {
-        const blob = await captureChat(articles, page / pages, (page + 1) / pages, scale);
+        const blob = await captureImage(source, page / pages, (page + 1) / pages, scale, format);
         if (!btn.isConnected) return;
-        downloadChat(blob, name + "-" + scale + "x" + (pages > 1 ? "-" + (page + 1) : "") + ".png");
+        downloadChat(blob, name + "-" + scale + "x" + (pages > 1 ? "-" + (page + 1) : "") + "." + format);
         if (pages === 1) $("dialog").close();
-        else btn.className = "outline save-png";
+        else btn.className = "outline save-image";
       } catch (err) { notify("캡처 실패 · " + err.message); }
       finally {
         picker.disabled = false;

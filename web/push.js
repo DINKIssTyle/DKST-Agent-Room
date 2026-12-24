@@ -18,6 +18,7 @@ function defaultDeviceName() {
 let pushLabel,
   pushDevice,
   pushEnabled = false,
+  pushChat = false,
   pushForeground = false,
   pushKey;
 const pushSupported =
@@ -31,7 +32,7 @@ function pushAPI(action, extra = {}) {
 }
 
 function viewRoom() {
-  if (!pushEnabled || pushForeground) return;
+  if (!pushEnabled || !pushChat || pushForeground) return;
   const viewing =
     document.hasFocus() && !document.hidden && !activeBoard ? room : 0;
   pushAPI("view", { room: viewing }).catch(() => {});
@@ -49,6 +50,7 @@ async function loadPush() {
   pushKey = status.public;
   pushLabel = status.settings?.label || defaultDeviceName();
   pushEnabled = !!status.settings && Notification.permission === "granted";
+  pushChat = !!status.settings?.chat;
   pushForeground = !!status.settings?.foreground;
   if (pushEnabled) {
     const reg = await navigator.serviceWorker.ready;
@@ -57,6 +59,7 @@ async function loadPush() {
   }
   if (!pushEnabled && status.settings) await pushAPI("off");
   viewRoom();
+  return pushEnabled ? status.settings : null;
 }
 
 async function disablePush() {
@@ -75,7 +78,11 @@ async function notificationSettings() {
       "<p>HTTPS와 웹 푸시를 지원하는 브라우저가 필요합니다. iPhone과 iPad에서는 홈 화면에 추가한 앱을 열어 주세요.</p>",
     );
   }
-  await loadPush();
+  const settings = await loadPush();
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const selected = JSON.parse(settings?.board_ids || "[]");
+  const readable = boards.filter(b => b.rights & 1);
+  const mode = settings?.board_mode || "off";
   if (Notification.permission === "denied")
     return modal(
       "새 메시지 알림",
@@ -83,13 +90,25 @@ async function notificationSettings() {
     );
   modal(
     "새 메시지 알림",
-    check("enable", "1", "이 기기에서 에이전트 답변 알림 받기", pushEnabled) +
+    check("enable", "1", "이 기기에서 에이전트 답변 알림 받기", !!settings?.chat) +
       check(
         "foreground",
         "1",
         "현재 보고 있는 채팅방도 알림 받기",
         pushForeground,
       ) +
+      check("posts", "1", "게시판 새 글 알림 받기", mode !== "off") +
+      '<div id="push-boards" class="stack">' +
+      select("boardMode", "알림 받을 게시판", { all: "전체 게시판", selected: "게시판별 선택" }, mode) +
+      '<div id="push-selection" class="stack">' +
+      (readable.map(b => check("boardId", b.id, b.name + " · " + boardScopeLabel(b), selected.includes(b.id))).join("") ||
+        "<small>읽을 수 있는 게시판이 없습니다.</small>") +
+      "</div></div>" +
+      select("schedule", "알림 수신 시간", { always: "24시간", range: "시간 지정" }, settings?.start_time ? "range" : "always") +
+      '<div id="push-hours" class="stack"><div class="push-times">' +
+      field("start", "시작", settings?.start_time || "09:00", "time", "required") +
+      field("end", "종료", settings?.end_time || "22:00", "time", "required") +
+      "</div><small>" + esc(zone) + " 기준으로 채팅과 게시판에 함께 적용합니다. 시간 밖에 발생한 알림은 건너뜁니다.</small></div>" +
       field(
         "label",
         "기기 이름",
@@ -97,13 +116,18 @@ async function notificationSettings() {
         "text",
         'maxlength="48" required',
       ) +
-      "<small>참여한 방에서 에이전트가 답하면 방 이름과 에이전트 이름을 표시합니다. 이 기기에서 로그아웃하면 알림이 꺼집니다.</small>",
-    async (values) => {
-      if (!values.enable) {
+      "<small>이 기기에서 로그아웃하면 알림이 꺼집니다.</small>",
+    async (values, form) => {
+      if (!values.enable && !values.posts) {
         await disablePush();
         notify("알림을 껐습니다.");
         return;
       }
+      const boardMode = values.posts ? values.boardMode : "off";
+      const ids = form.getAll("boardId").map(Number);
+      const timed = values.schedule === "range";
+      if (boardMode === "selected" && !ids.length) throw Error("게시판을 하나 이상 선택하세요.");
+      if (timed && values.start === values.end) throw Error("시작과 종료 시각을 다르게 지정하세요.");
       if ((await Notification.requestPermission()) !== "granted")
         throw Error("알림 권한을 허용해 주세요.");
       const reg = await navigator.serviceWorker.ready;
@@ -133,19 +157,49 @@ async function notificationSettings() {
         origin: location.origin,
         endpoint,
         ...keys,
+        chat: !!values.enable,
+        board_mode: boardMode,
+        board_ids: ids,
+        start_time: timed ? values.start : "",
+        end_time: timed ? values.end : "",
+        zone,
         foreground: !!values.foreground,
       });
       pushEnabled = true;
+      pushChat = !!values.enable;
       pushForeground = !!values.foreground;
       viewRoom();
       notify("이 기기에서 알림을 받습니다.");
     },
   );
-  const { enable, foreground, label } = $("entry").elements;
-  enable.onchange = () => {
-    label.disabled = foreground.disabled = !enable.checked;
+  const f = $("dialog").querySelector("form");
+  const { enable, foreground, posts, boardMode, schedule, start, end, label } = f.elements;
+  f.onchange = () => {
+    foreground.disabled = !enable.checked;
+    label.disabled = schedule.disabled = !enable.checked && !posts.checked;
+    $("push-boards").hidden = !posts.checked;
+    $("push-selection").hidden = boardMode.value !== "selected";
+    $("push-hours").hidden = start.disabled = end.disabled = schedule.disabled || schedule.value !== "range";
   };
-  enable.onchange();
+  f.onchange();
+}
+
+async function openPushPost(id, post) {
+  const target = boards.find(b => b.id === id && (b.rights & 1));
+  if (!target) return notify("게시판에 접근할 수 없습니다.");
+  if (target.room && target.room !== room) await enter(target.room);
+  await board(id, post);
+}
+
+async function openInitialPost() {
+  const url = new URL(location.href);
+  const id = Number(url.searchParams.get("board"));
+  if (!id) return;
+  const post = Number(url.searchParams.get("post"));
+  url.searchParams.delete("board");
+  url.searchParams.delete("post");
+  history.replaceState(null, "", url);
+  await openPushPost(id, post);
 }
 
 function notificationRoom() {
@@ -156,7 +210,12 @@ if ("serviceWorker" in navigator)
   navigator.serviceWorker.addEventListener("message", (e) => {
     if (e.data?.type !== "open-room") return;
     const target = e.data.room;
-    if (me && rooms.some((r) => r.id === target)) {
+    if (me && e.data.board) {
+      if ((boardEditorOpen || draft.value || attachment) &&
+          !confirm("작성 중인 내용이 사라질 수 있습니다. 알림이 온 게시물로 이동할까요?")) return;
+      boardEditorOpen = false;
+      openPushPost(e.data.board, e.data.post).catch(err => notify(err.message));
+    } else if (me && rooms.some((r) => r.id === target)) {
       if (room === target && !activeBoard) return hideMenu();
       if (
         (draft.value || attachment) &&
@@ -167,6 +226,10 @@ if ("serviceWorker" in navigator)
     } else if (!me) {
       const url = new URL(location.href);
       url.searchParams.set("room", target);
+      if (e.data.board) {
+        url.searchParams.set("board", e.data.board);
+        url.searchParams.set("post", e.data.post);
+      }
       history.replaceState(null, "", url);
     }
   });

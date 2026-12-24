@@ -862,7 +862,23 @@ footer:has(#suggest:not([hidden]):not(:empty)) {
   padding: 24px 26px 28px;
 }
 
+#push-selection {
+  max-height: 12rem;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.push-times {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.push-times input { min-width: 0; }
+
 .post-detail-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
   margin-bottom: 16px;
 }
 

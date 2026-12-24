@@ -20,7 +20,17 @@ CREATE INDEX IF NOT EXISTS queue ON jobs(state,uid);
 UPDATE jobs SET state='pending' WHERE state='sending';
 CREATE TABLE IF NOT EXISTS push_keys(id INTEGER PRIMARY KEY,private TEXT,public TEXT);
 CREATE TABLE IF NOT EXISTS push_devices(device TEXT PRIMARY KEY,uid INTEGER,endpoint TEXT UNIQUE,origin TEXT,auth TEXT,dh TEXT,foreground INTEGER,viewing INTEGER DEFAULT 0,seen INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS push_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,device TEXT,uid INTEGER,message INTEGER,attempts INTEGER DEFAULT 0,due INTEGER DEFAULT(unixepoch()));
+CREATE TABLE IF NOT EXISTS push_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,device TEXT,uid INTEGER,message INTEGER,post INTEGER,attempts INTEGER DEFAULT 0,due INTEGER DEFAULT(unixepoch()));
+CREATE TABLE IF NOT EXISTS push_options(
+  device TEXT PRIMARY KEY, chat INTEGER NOT NULL DEFAULT 1, board_mode TEXT NOT NULL DEFAULT 'off',
+  board_ids TEXT NOT NULL DEFAULT '[]', start_time TEXT NOT NULL DEFAULT '',
+  end_time TEXT NOT NULL DEFAULT '', zone TEXT NOT NULL DEFAULT ''
+);
+INSERT OR IGNORE INTO push_options(device) SELECT device FROM push_devices;
+CREATE TRIGGER IF NOT EXISTS push_options_added AFTER INSERT ON push_devices
+BEGIN INSERT INTO push_options(device) VALUES(new.device); END;
+CREATE TRIGGER IF NOT EXISTS push_options_removed AFTER DELETE ON push_devices
+BEGIN DELETE FROM push_options WHERE device=old.device; END;
 CREATE TRIGGER IF NOT EXISTS push_reset AFTER UPDATE OF hash,kind,active ON users
 WHEN old.hash IS NOT new.hash OR new.kind!='human' OR new.active=0
 BEGIN DELETE FROM push_devices WHERE uid=old.id; END;

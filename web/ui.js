@@ -83,7 +83,7 @@ function modal(title, body, submit, action = "저장") {
       : '<div class="modal-body">' + body + '</div>');
   $("close").onclick = () => d.close();
   if (submit)
-    $("entry").onsubmit = async (e) => {
+    d.querySelector("form").onsubmit = async (e) => {
       e.preventDefault();
       let btn = e.submitter;
       btn.disabled = true;

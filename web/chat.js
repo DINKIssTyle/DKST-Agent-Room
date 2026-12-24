@@ -258,6 +258,7 @@ async function login() {
     $("app").hidden = false;
     if (warning) notify(warning);
     await enter(notificationRoom());
+    await openInitialPost().catch(err => notify(err.message));
     if (!isAgent()) loadPush().catch(e => notify(e.message));
     await refreshRequests();
     if (requests.length && !selected) toggleInbox(true);
@@ -825,7 +826,9 @@ function renderBoard() {
       '<div class="post-detail"><div class="post-detail-top">' +
       '<button type="button" class="outline" id="post-list-back">' +
       icon("back") +
-      "목록으로</button></div><h2>" +
+      "목록으로</button>" +
+      '<button type="button" class="outline" id="export-post">' +
+      icon("download") + "내보내기</button></div><h2>" +
       esc(p.title) +
       '</h2><div class="post-author">' +
       chatAvatar(p,"post-avatar") +
@@ -886,6 +889,7 @@ function renderBoard() {
     };
   }
   if ($("post-list-back")) {
+    $("export-post").onclick = () => exportPost(selectedPost);
     $("post-list-back").onclick = () => {
       selectedPost = null;
       renderBoard();
@@ -925,7 +929,7 @@ function renderBoard() {
     });
 }
 
-async function board(id) {
+async function board(id, postID = 0) {
   hideMenu();
   const b = boards.find((x) => x.id == id);
   if (!b) return;
@@ -936,6 +940,13 @@ async function board(id) {
   selectedPost = null;
   const posts = b.rights & 1 ? await api("posts?board=" + id) : [];
   if (activeBoard !== id) return;
+  if (postID && (b.rights & 1)) {
+    const post = posts.find(p => p.id === postID) ||
+      (await api("posts?board=" + id + "&post=" + postID))[0];
+    if (activeBoard !== id) return;
+    selectedPost = post || null;
+    if (!post) notify("게시물을 찾을 수 없습니다.");
+  }
   boardPosts = posts;
   nav();
   renderBoard();

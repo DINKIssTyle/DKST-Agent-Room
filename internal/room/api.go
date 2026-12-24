@@ -206,11 +206,13 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 		store.Require(b != nil && (b.Num("room") == 0 || t.Member(b.Num("room"), uid)), 403, "게시판 접근 불가")
 		if path == "GET posts" {
 			store.Require(b.Num(rights)&1 != 0, 403, "읽기 권한 없음")
-			return t.All("select p.*,u.name,u.leader,(select version from avatars where uid=u.id) as avatar from posts p join users u on p.uid=u.id where board=? order by p.id desc limit 100", b.Num("id"))
+			return t.All("select p.*,u.name,u.leader,(select version from avatars where uid=u.id) as avatar from posts p join users u on p.uid=u.id where board=? and (?=0 or p.id=?) order by p.id desc limit 100", b.Num("id"), in.Num("post"), in.Num("post"))
 		}
 		store.Require(b.Num(rights)&2 != 0, 403, "쓰기 권한 없음")
 		store.Require(strings.TrimSpace(in.Str("title")) != "" && strings.TrimSpace(in.Str("text")) != "", 400, "제목과 내용 필요")
-		return store.Obj{"id": t.Run("insert into posts(board,uid,title,text) values(?,?,?,?)", b.Num("id"), uid, in.Str("title"), in.Str("text"))}
+		id := t.Run("insert into posts(board,uid,title,text) values(?,?,?,?)", b.Num("id"), uid, in.Str("title"), in.Str("text"))
+		queuePost(t, b.Num("id"), id)
+		return store.Obj{"id": id}
 	case "POST stt":
 		store.Require(human, 403, "사용자 전용")
 		return s.speech.Audio("stt", in)
