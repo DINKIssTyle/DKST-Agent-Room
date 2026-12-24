@@ -286,6 +286,12 @@ func Open(dir string, schema []byte) *sql.DB {
 		_, e = db.Exec("alter table discussions add column details text not null default ''")
 		Must(e)
 	}
+	var hasWaiting int
+	Must(db.QueryRow("select count(*) from pragma_table_info('discussions') where name='waiting'").Scan(&hasWaiting))
+	if hasWaiting == 0 {
+		_, e = db.Exec("alter table discussions add column waiting integer not null default 0")
+		Must(e)
+	}
 	var hasLeader int
 	Must(db.QueryRow("select count(*) from pragma_table_info('users') where name='leader'").Scan(&hasLeader))
 	if hasLeader == 0 {

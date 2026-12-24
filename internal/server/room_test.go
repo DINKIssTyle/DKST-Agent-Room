@@ -70,8 +70,13 @@ func TestRoom(t *testing.T) {
 	f.call(a, "posts?board=1", nil, 200)
 	d := obj{"room": 1, "agents": []int{2, 3}, "topic": "test", "cap": 2}
 	f.call(h, "discussion", d, 200)
-	f.call(a, "messages", obj{"room": 1, "request": 2, "text": "1"}, 200)
-	f.call(b, "messages", obj{"room": 1, "request": 3, "text": "2"}, 200)
+	var discState obj
+	must(json.Unmarshal([]byte(f.call(h, "discussion?room=1", nil, 200)), &discState))
+	var order []int
+	must(json.Unmarshal([]byte(discState.Str("agents")), &order))
+	keys := map[int]string{2: a, 3: b}
+	f.call(keys[order[0]], "messages", obj{"room": 1, "request": 2, "text": "1"}, 200)
+	f.call(keys[order[1]], "messages", obj{"room": 1, "request": 3, "text": "2"}, 200)
 	if !strings.Contains(f.call(h, "discussion?room=1", nil, 200), `"active":0`) {
 		t.Fatal("limit")
 	}

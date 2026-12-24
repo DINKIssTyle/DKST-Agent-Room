@@ -202,21 +202,30 @@ func TestFreeRoomReservationAndExpiry(t *testing.T) {
 		return nil
 	})
 	f.call(h, "discussion", obj{"room": 1, "agents": []int{2, 3}, "topic": "토론", "cap": 3}, 200)
-	f.freeTick(3)
+	var idleUID int
+	f.s.Transaction(func(q tx) any {
+		busy := q.One("select uid from jobs where state='pending' and discussion>0").Num("uid")
+		idleUID = 3
+		if busy == 3 {
+			idleUID = 2
+		}
+		return nil
+	})
+	f.freeTick(idleUID)
 	f.s.Transaction(func(q tx) any {
 		if q.One("select id from jobs where state='pending' and free=1") != nil {
 			t.Fatal("free speech during discussion")
 		}
 		q.Run("insert into rooms values(2,'둘째 방')")
-		q.Run("insert into members values(2,3)")
-		q.Run("update free_speech set due=0 where uid=3")
+		q.Run("insert into members values(2,?)", idleUID)
+		q.Run("update free_speech set due=0 where uid=?", idleUID)
 		room.ScheduleFree(q)
-		if q.One("select id from jobs where state='pending' and room=2 and uid=3 and free=1") == nil {
+		if q.One("select id from jobs where state='pending' and room=2 and uid=? and free=1", idleUID) == nil {
 			t.Fatal("idle second room unavailable")
 		}
 		q.Run("insert into rooms values(3,'셋째 방')")
-		q.Run("insert into members values(3,3)")
-		q.Run("update free_speech set due=0 where uid=3")
+		q.Run("insert into members values(3,?)", idleUID)
+		q.Run("update free_speech set due=0 where uid=?", idleUID)
 		room.ScheduleFree(q)
 		if len(q.All("select id from jobs where state='pending' and free=1")) != 1 {
 			t.Fatal("duplicate opportunity across rooms")

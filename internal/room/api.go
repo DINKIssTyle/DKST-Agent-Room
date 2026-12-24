@@ -9,6 +9,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"math/rand/v2"
 	"net/http"
 	"regexp"
 	"slices"
@@ -102,6 +103,66 @@ func discussionAgents(raw string) []int {
 	return a
 }
 
+func shuffleDiscussionOthers(leaders, others, humans, prev []int) {
+	if len(others) < 2 {
+		return
+	}
+	sameAsPrev := func() bool {
+		if len(prev) != len(leaders)+len(others)+len(humans) {
+			return false
+		}
+		for i, id := range leaders {
+			if prev[i] != id {
+				return false
+			}
+		}
+		for i, id := range others {
+			if prev[len(leaders)+i] != id {
+				return false
+			}
+		}
+		for i, id := range humans {
+			if prev[len(leaders)+len(others)+i] != id {
+				return false
+			}
+		}
+		return true
+	}
+	for range 8 {
+		rand.Shuffle(len(others), func(i, j int) { others[i], others[j] = others[j], others[i] })
+		if !sameAsPrev() {
+			return
+		}
+	}
+	// Guarantee a different order when random shuffles happen to match the previous discussion.
+	first := others[0]
+	copy(others, others[1:])
+	others[len(others)-1] = first
+}
+
+func advanceDiscussion(t store.Tx, disc store.Obj, room, mid int, finish bool) {
+	d := disc.Num("id")
+	n := disc.Num("count") + 1
+	more := !finish && n < disc.Num("cap")
+	if !more {
+		t.Run("update discussions set count=?,active=0,waiting=0 where id=?", n, d)
+		return
+	}
+	a := discussionAgents(disc.Str("agents"))
+	next := a[n%len(a)]
+	u := t.One("select kind from users join members on uid=id where room=? and id=? and active", room, next)
+	if u == nil {
+		t.Run("update discussions set count=?,active=0,waiting=0 where id=?", n, d)
+		return
+	}
+	if u.Str("kind") == "human" {
+		t.Run("update discussions set count=?,active=1,waiting=? where id=?", n, next, d)
+		return
+	}
+	t.Run("update discussions set count=?,active=1,waiting=0 where id=?", n, d)
+	Queue(t, room, next, mid, d)
+}
+
 func discussionCanFinish(disc store.Obj) bool {
 	if disc == nil || !disc.Flag("active") {
 		return false
@@ -134,18 +195,7 @@ func Reply(t store.Tx, job store.Obj, text string, image int) int {
 		return id
 	}
 	if d > 0 {
-		n := disc.Num("count") + 1
-		more := !finish && n < disc.Num("cap")
-		t.Run("update discussions set count=?,active=? where id=?", n, more, d)
-		if more {
-			a := discussionAgents(disc.Str("agents"))
-			next := a[n%len(a)]
-			if !t.Member(room, next) || t.One("select id from users where id=? and active", next) == nil {
-				t.Run("update discussions set active=0 where id=?", d)
-			} else {
-				Queue(t, room, next, id, d)
-			}
-		}
+		advanceDiscussion(t, disc, room, id, finish)
 	} else if strings.Contains(text, "@") {
 		sender := t.One("select leader from users where id=?", uid)
 		if sender != nil && sender.Flag("leader") {
@@ -297,8 +347,14 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 			job := t.One("select * from jobs where uid=? and room=? and id=? and state in ('pending','sent','sending')", uid, r, in.Num("request"))
 			return store.Obj{"id": Reply(t, job, text, img)}
 		}
+		disc := t.One("select * from discussions where room=? and active", r)
+		if disc != nil && disc.Num("waiting") == uid {
+			mid := t.Run("insert into messages(id,room,uid,text,image,discussion) values(?,?,?,?,?,?)", t.NextID("messages"), r, uid, text, img, disc.Num("id"))
+			advanceDiscussion(t, disc, r, mid, false)
+			return store.Obj{"id": mid}
+		}
 		mid := t.Run("insert into messages(id,room,uid,text,image,discussion) values(?,?,?,?,?,0)", t.NextID("messages"), r, uid, text, img)
-		if t.One("select id from discussions where room=? and active", r) != nil {
+		if disc != nil {
 			return store.Obj{"id": mid}
 		}
 		targets, all := ChatTargets(text)
@@ -323,29 +379,47 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 		disc := t.One("select * from discussions where id=? and room=? and active", d, r)
 		store.Require(disc != nil, 409, "이미 종료된 토론입니다")
 		store.Require(discussionCanFinish(disc), 409, "모든 참여자가 최소 2회 이상 발언한 뒤에 토론을 종료할 수 있습니다")
-		t.Run("update discussions set active=0 where id=?", d)
+		t.Run("update discussions set active=0,waiting=0 where id=?", d)
 		t.Run("update jobs set state='cancelled' where discussion=? and state in ('pending','sent','sending')", d)
 		return store.Obj{"ok": true}
 	case "POST discussion":
 		store.Require(human, 403, "사용자 전용")
 		if in.Flag("stop") {
 			CancelJobs(t, "room=? and discussion>0", r, "사용자 중단")
+			t.Run("update discussions set active=0,waiting=0 where room=? and active", r)
+			return store.Obj{"ok": true}
+		}
+		if in.Flag("pass") {
+			disc := t.One("select * from discussions where room=? and active and waiting=?", r, uid)
+			store.Require(disc != nil, 409, "현재 사용자 토론 차례가 아닙니다")
+			mid := t.One("select coalesce(max(id),0) as id from messages where room=?", r).Num("id")
+			advanceDiscussion(t, disc, r, mid, false)
 			return store.Obj{"ok": true}
 		}
 		store.Require(t.One("select id from discussions where room=? and active", r) == nil, 409, "이미 진행 중입니다")
 		a, topic, cap := store.IDs(in["agents"]), strings.TrimSpace(in.Str("topic")), in.Num("cap")
-		store.Require(len(a) >= 2 && len(topic) > 0 && len(topic) <= 2048 && cap >= 1 && cap <= 500, 400, "주제와 에이전트 2명 이상, 1~500회 필요")
-		leaders, others := make([]int, 0, len(a)), make([]int, 0, len(a))
+		store.Require(len(a) >= 2 && len(topic) > 0 && len(topic) <= 2048 && cap >= 1 && cap <= 500, 400, "주제와 참여자 2명 이상, 1~500회 필요")
+		leaders, others, humans := make([]int, 0, len(a)), make([]int, 0, len(a)), make([]int, 0, len(a))
 		for _, id := range a {
-			member := t.One("select leader from users join members on uid=id where room=? and id=? and active and kind!='human'", r, id)
-			store.Require(member != nil, 400, "참여 에이전트 확인 필요")
-			if member.Flag("leader") {
+			member := t.One("select kind,leader from users join members on uid=id where room=? and id=? and active", r, id)
+			store.Require(member != nil, 400, "참여자 확인 필요")
+			if member.Str("kind") == "human" {
+				humans = append(humans, id)
+			} else if member.Flag("leader") {
 				leaders = append(leaders, id)
 			} else {
 				others = append(others, id)
 			}
 		}
-		a = append(leaders, others...)
+		store.Require(len(leaders)+len(others) >= 1, 400, "참여 에이전트를 1명 이상 선택하세요")
+		if len(others) >= 2 {
+			var prev []int
+			if last := t.One("select agents from discussions where room=? order by id desc limit 1", r); last != nil {
+				prev = discussionAgents(last.Str("agents"))
+			}
+			shuffleDiscussionOthers(leaders, others, humans, prev)
+		}
+		a = append(append(leaders, others...), humans...)
 		details := strings.TrimSpace(in.Str("details"))
 		intro := "토론 · " + topic
 		if details != "" {

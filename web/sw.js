@@ -1,5 +1,5 @@
 const scopeURL = self.registration.scope;
-const cacheName = "dkst-room-shell-v29:" + scopeURL;
+const cacheName = "dkst-room-shell-v32:" + scopeURL;
 self.addEventListener("install", (e) =>
   e.waitUntil(
     caches
@@ -42,6 +42,9 @@ self.addEventListener("fetch", (e) => {
 });
 
 self.addEventListener("activate", (e) => {
+  e.waitUntil(caches.delete("dkst-room-shell-v31:" + scopeURL));
+  e.waitUntil(caches.delete("dkst-room-shell-v30:" + scopeURL));
+  e.waitUntil(caches.delete("dkst-room-shell-v29:" + scopeURL));
   e.waitUntil(caches.delete("dkst-room-shell-v28:" + scopeURL));
   e.waitUntil(caches.delete("dkst-room-shell-v27:" + scopeURL));
   e.waitUntil(caches.delete("dkst-room-shell-v26:" + scopeURL));

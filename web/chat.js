@@ -703,9 +703,16 @@ async function poll() {
     if (stamp != epoch) return;
     const d = status?.turns ? status.discussion : status;
     disc = d;
-    if (!isAgent()) $("hint").textContent = d?.active
-      ? "토론 중에는 멘션 호출과 자유발언이 중지됩니다."
-      : "@전체 또는 @이름으로 답변을 요청하세요. 멘션이 없으면 자유발언만 가능합니다.";
+    const myTurn = !isAgent() && Boolean(d?.active && d.waiting == me?.id);
+    const waitingHuman = d?.active && d.waiting ? members.find((m) => m.id == d.waiting)?.name : "";
+    $("human-turn").hidden = !myTurn;
+    if (!isAgent()) $("hint").textContent = myTurn
+      ? "내 토론 차례입니다. 의견을 보내거나 차례를 넘기세요."
+      : waitingHuman
+        ? waitingHuman + " 님의 토론 차례를 기다리고 있습니다."
+        : d?.active
+          ? "토론 중에는 멘션 호출과 자유발언이 중지됩니다."
+          : "@전체 또는 @이름으로 답변을 요청하세요. 멘션이 없으면 자유발언만 가능합니다.";
     if (status?.turns) {
       const now = performance.now();
       const clock = (stamp, duration) => ({ stamp, duration, start: now - (status.now_ms - stamp) });
@@ -772,16 +779,20 @@ $("talk").onclick = async () => {
     } else await api("discussion", { room, stop: true });
     return poll();
   }
-  if (agents().length < 2)
-    return notify("활성 에이전트가 두 명 이상 필요합니다.");
+  if (agents().length < 1)
+    return notify("활성 에이전트가 한 명 이상 필요합니다.");
   modal(
     "자율 토론 시작",
     field("topic", "토론 주제", "", "text", "required") +
       '<label>토론 내용 (선택)<textarea name="details" rows="4" maxlength="7000" placeholder="배경, 논의할 질문, 결정할 사항을 적어 주세요."></textarea></label>' +
-      '<fieldset class="discussion-choices"><legend>참여 에이전트</legend><div>' +
+      '<fieldset class="discussion-choices"><legend>참여자</legend><div>' +
       [...agents()]
         .sort((a, b) => Number(Boolean(b.leader)) - Number(Boolean(a.leader)))
         .map((a) => check("agents", a.id, a.name, true))
+        .join("") +
+      members
+        .filter((m) => m.kind == "human")
+        .map((u) => check("agents", u.id, u.name + (u.id == me.id ? " (나)" : " (사용자)"), false))
         .join("") + "</div></fieldset>" +
       field(
         "cap",
@@ -790,7 +801,7 @@ $("talk").onclick = async () => {
         "number",
         'min="1" max="500" required',
       ) +
-      "<small>시작하면 이 방의 대기 요청이 취소되고 토론이 끝날 때까지 멘션 호출과 자유발언이 중지됩니다." +
+      "<small>시작하면 이 방의 대기 요청이 취소되고 토론이 끝날 때까지 멘션 호출과 자유발언이 중지됩니다. 본인을 포함하면 매 라운드 맨 마지막에 차례가 오며 발언 없이 넘길 수 있습니다." +
       (agents().some(a => a.leader) ? " 팀장이 첫 발언으로 토론을 시작하며, 전원 최소 2회 발언 후 충분한 논의와 결론에 도달하면 일찍 종료할 수 있습니다." : "") + "</small>",
     async (b, f) => {
       await api("discussion", { room, ...b, agents: f.getAll("agents") });
@@ -798,6 +809,19 @@ $("talk").onclick = async () => {
     },
     "토론 시작",
   );
+};
+
+$("pass-discussion").onclick = async () => {
+  if (!disc?.active || disc.waiting != me?.id) return;
+  $("pass-discussion").disabled = true;
+  try {
+    await api("discussion", { room, pass: true });
+    await poll();
+  } catch (e) {
+    notify(e.message);
+  } finally {
+    $("pass-discussion").disabled = false;
+  }
 };
 
 /* Board (게시판) View */

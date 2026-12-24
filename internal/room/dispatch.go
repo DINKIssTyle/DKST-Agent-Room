@@ -166,7 +166,7 @@ func completion(t store.Tx, a, event store.Obj) store.Obj {
 	history := []store.Obj{}
 	for _, m := range t.All(timeline+"where room=? and m.id<=? order by m.id desc limit ?", event.Num("room"), event.Num("message"), a.Num("history")+1) {
 		text := m.Str("name") + ": " + m.Str("text")
-		if event.Str("details") != "" && m.Num("discussion") == event.Num("discussion") && m.Str("kind") == "human" {
+		if event.Str("details") != "" && m.Num("discussion") == event.Num("discussion") && m.Str("kind") == "human" && strings.HasPrefix(m.Str("text"), "토론 · ") {
 			text = m.Str("name") + ": 토론 시작"
 		}
 		count, e := codec.Count(text)

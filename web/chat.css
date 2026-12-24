@@ -1123,7 +1123,8 @@ footer:has(#suggest:not([hidden]):not(:empty)) {
   white-space: nowrap;
   color: var(--accent);
 }
-#reply-context {
+#reply-context,
+#human-turn {
   background: var(--pale);
   padding: 10px 14px;
   margin-bottom: 8px;
