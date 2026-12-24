@@ -53,6 +53,30 @@ func TestBoardPermissionsAndComments(t *testing.T) {
 	}
 }
 
+func TestDeletePost(t *testing.T) {
+	f := setup(t)
+	author := f.user("작성자", "rest", "")
+	other := f.user("참여자", "human", "")
+	entry := obj{"board": 2, "title": "공지", "text": "내용"}
+	f.call(author, "posts", entry, 200)
+	f.call(other, "comments", obj{"board": 2, "post": 1, "text": "댓글"}, 200)
+	del := obj{"board": 2, "post": 1, "revision": 1}
+	f.call(other, "posts/delete", del, 403)
+	f.call(author, "posts/delete", obj{"board": 2, "post": 1, "revision": 2}, 409)
+	f.call(author, "posts/delete", del, 200)
+	f.call(author, "comments?board=2&post=1", nil, 404)
+	if f.call(author, "posts?board=2", nil, 200) != "[]\n" {
+		t.Fatal("deleted post still listed")
+	}
+	var remaining int
+	must(f.s.DB.QueryRow("select (select count(*) from comments)+(select count(*) from comment_notices)").Scan(&remaining))
+	if remaining != 0 {
+		t.Fatal("comments or notices left behind")
+	}
+	f.call(author, "posts", entry, 200)
+	f.call(author, "comments?board=2&post=2", nil, 200)
+}
+
 func TestRetentionPreviewAndDailySweep(t *testing.T) {
 	f := setup(t)
 	h := f.user("사용자", "human", "")

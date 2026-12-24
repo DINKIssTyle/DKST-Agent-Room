@@ -40,6 +40,16 @@ func Board(t store.Tx, user store.Obj, path string, in store.Obj, admin bool) an
 	}
 	p := t.One("select * from posts where board=? and id=? and (? or uid=?)", board, post, read, uid)
 	store.Require(p != nil, 404, "게시물을 찾을 수 없습니다.")
+	if path == "POST posts/delete" {
+		store.Require(p.Num("uid") == uid, 403, "작성자만 삭제할 수 있습니다.")
+		checkRevision(p, in)
+		t.Run("insert into retained_ids(name,high) values('posts',?) on conflict(name) do update set high=max(high,excluded.high)", post)
+		t.Run("delete from push_queue where post=?", post)
+		t.Run("delete from mcp_writes where post=? or post in (select -id from comments where post=?)", post, post)
+		t.Run("delete from comments where post=?", post)
+		t.Run("delete from posts where id=?", post)
+		return store.Obj{"id": post}
+	}
 	if path == "POST posts/edit" {
 		store.Require(admin || p.Num("uid") == uid, 403, "작성자만 수정할 수 있습니다.")
 		checkRevision(p, in)

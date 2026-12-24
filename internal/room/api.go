@@ -201,7 +201,7 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 		return events
 	case "GET boards":
 		return t.All("select id,name,room,"+rights+" as rights from boards where "+rights+">0 and (room=0 or room in(select room from members where uid=?))", uid)
-	case "GET posts", "POST posts", "POST posts/edit", "GET comments", "POST comments", "POST comments/edit", "POST comments/delete":
+	case "GET posts", "POST posts", "POST posts/edit", "POST posts/delete", "GET comments", "POST comments", "POST comments/edit", "POST comments/delete":
 		return Board(t, u, path, in, false)
 	case "GET comment-notices":
 		return Notices(t, uid, in.Num("after"), in.Flag("recent"))

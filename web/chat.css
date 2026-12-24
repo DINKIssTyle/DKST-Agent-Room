@@ -887,6 +887,27 @@ footer:has(#suggest:not([hidden]):not(:empty)) {
   margin-bottom: 16px;
 }
 
+.post-actions, .comment-actions {
+  display: flex;
+  margin-left: auto;
+}
+
+.post-actions { gap: 8px; }
+
+.comment-head {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.comment-actions { flex-shrink: 0; }
+
+@media (max-width: 480px) {
+  .post-detail-top, .post-actions { gap: 4px; }
+  .post-detail-top button { padding-inline: 6px; gap: 4px; }
+  .board-comment .comment-actions button { padding-inline: 4px; }
+}
+
 .post-detail > h2 {
   font-size: 21px;
   line-height: 1.35;

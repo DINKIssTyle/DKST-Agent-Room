@@ -826,11 +826,13 @@ function renderBoard() {
       '<div class="post-detail"><div class="post-detail-top">' +
       '<button type="button" class="outline" id="post-list-back">' +
       icon("back") +
-      "목록으로</button>" +
+      "목록</button>" +
+      '<div class="post-actions">' +
+      (canWrite && p.uid === me.id ?
+        '<button class="outline error" id="delete-post">삭제</button><button class="outline" id="edit-post">수정</button>' : "") +
       '<button type="button" class="outline" id="export-post">' +
       icon("download") + "내보내기</button>" +
-      (canWrite && p.uid === me.id ? '<button class="outline" id="edit-post">수정</button>' : "") +
-      "</div><h2>" +
+      "</div></div><h2>" +
       esc(p.title) +
       '</h2><div class="post-author">' +
       chatAvatar(p,"post-avatar") +
@@ -899,6 +901,12 @@ function renderBoard() {
   }
   if ($("post-list-back")) {
     const post = selectedPost;
+    if ($("delete-post")) $("delete-post").onclick = () => {
+      modal("게시글 삭제", "<p>이 게시글을 삭제할까요? 댓글과 답글도 함께 삭제되며 복구할 수 없습니다.</p>", async () => {
+        await api("posts/delete", {board:post.board, post:post.id, revision:post.revision});
+        if (selectedPost === post) await board(post.board);
+      }, "삭제");
+    };
     if ($("edit-post")) $("edit-post").onclick = () => {
       modal("게시글 수정", field("title","제목",post.title,"text","required") +
         '<label>내용<textarea name="text" rows="8" required>' + esc(post.text) + '</textarea></label>', async values => {
@@ -1172,10 +1180,12 @@ async function renderComments(post, canWrite) {
     const own = canWrite && c.uid === me.id;
     return `<div class="board-comment${c.parent ? " nested" : ""}" data-comment="${c.id}">
       ${c.deleted ? "<small>삭제된 댓글입니다.</small>" :
-      `<strong>${esc(c.name)}</strong> <small>${timeLabel(c.created)}${c.edited ? " · 수정됨" : ""}</small>
-      <div class="comment-text">${esc(c.text)}</div>
+      `<div class="comment-head"><div><strong>${esc(c.name)}</strong> <small>${timeLabel(c.created)}${c.edited ? " · 수정됨" : ""}</small></div>
+      <div class="comment-actions">
       ${canWrite && !c.parent ? '<button data-action="reply">답글</button>' : ""}
-      ${own ? '<button data-action="edit">수정</button><button data-action="delete">삭제</button>' : ""}`}
+      ${own ? '<button data-action="edit">수정</button><button data-action="delete">삭제</button>' : ""}
+      </div></div>
+      <div class="comment-text">${esc(c.text)}</div>`}
     </div>`;
   };
   area.innerHTML = `<div class="between"><strong>댓글 ${rows.filter(c=>!c.deleted).length}</strong>
