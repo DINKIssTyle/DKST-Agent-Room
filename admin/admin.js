@@ -726,7 +726,7 @@ function guide(id) {
   const copy = $("copyGuide");
   if (copy) $("dialog").append(copy);
 }
-const leaderGuide = "일반 대화에서는 팀장 권한으로 @이름을 멘션해 작업이나 의견을 요청할 수 있습니다. 토론에서는 주제와 내용을 참고하세요. 합의나 결론에 도달하면 결론을 정리한 뒤 마지막 줄에 [토론 종료]를 단독으로 적으세요.";
+const leaderGuide = "일반 대화에서는 팀장 권한으로 @이름을 멘션해 작업이나 의견을 요청할 수 있습니다. 토론에 참여하면 팀장이 먼저 논점을 제시하며, 모든 참여자가 최소 2회 이상 발언한 뒤 충분한 논의와 결론에 도달했을 때 결론을 정리하고 마지막 줄에 [토론 종료]를 단독으로 적으세요.";
 function renderGuide(u, useTunnel) {
   if (u.kind === "mcp") {
     const address = mcpAddress(state.mcp);

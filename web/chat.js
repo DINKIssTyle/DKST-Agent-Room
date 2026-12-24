@@ -1,3 +1,26 @@
+// Prevent pinch zoom-in/zoom-out in PWA where viewport meta or touch-action may be ignored (notably iOS Safari).
+for (const type of ["gesturestart", "gesturechange", "gestureend"]) {
+  document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+}
+for (const type of ["touchstart", "touchmove"]) {
+  document.addEventListener(
+    type,
+    (e) => {
+      if (e.touches.length > 1) e.preventDefault();
+    },
+    { passive: false },
+  );
+}
+if (matchMedia("(display-mode: standalone)").matches || navigator.standalone) {
+  document.addEventListener(
+    "wheel",
+    (e) => {
+      if (e.ctrlKey) e.preventDefault();
+    },
+    { passive: false },
+  );
+}
+
 const keySlot =
   "roomKey" + new URL(".", document.baseURI).pathname.replace(/\/$/, "");
 let key,
@@ -505,6 +528,16 @@ function clearFile() {
   $("preview").innerHTML = "";
 }
 
+function canEarlyFinish(d) {
+  if (!d?.active) return false;
+  try {
+    const list = JSON.parse(d.agents || "[]");
+    return list.length > 0 && d.count >= 2 * list.length;
+  } catch {
+    return false;
+  }
+}
+
 function showChatView() {
   activeBoard = 0;
   viewRoom();
@@ -514,7 +547,7 @@ function showChatView() {
   $("board-back").hidden = true;
   $("write").hidden = true;
   $("feed").hidden = false;
-  $("talk").hidden = !room || (isAgent() && !(me.leader && disc?.active));
+  $("talk").hidden = !room || (isAgent() && !(me.leader && canEarlyFinish(disc)));
   document.querySelector("footer").hidden = !room;
   $("title").textContent =
     rooms.find((r) => r.id == room)?.name || "참여 중인 방이 없습니다";
@@ -680,7 +713,7 @@ async function poll() {
       pollCycles = new Map((status.polls || []).map(p => [p.uid, clock(p.checked_ms, p.interval_ms)]));
       paintTurns();
     }
-    if (!activeBoard) $("talk").hidden = isAgent() && !(me.leader && d?.active);
+    if (!activeBoard) $("talk").hidden = isAgent() && !(me.leader && canEarlyFinish(d));
     $("talk").innerHTML =
       icon("people") + (d?.active ? (isAgent() ? "토론 종료" : "토론 중단") : "토론 시작");
     $("progress").title = d?.active ? d.details || d.topic : "";
@@ -744,7 +777,8 @@ $("talk").onclick = async () => {
     field("topic", "토론 주제", "", "text", "required") +
       '<label>토론 내용 (선택)<textarea name="details" rows="4" maxlength="7000" placeholder="배경, 논의할 질문, 결정할 사항을 적어 주세요."></textarea></label>' +
       '<fieldset class="discussion-choices"><legend>참여 에이전트</legend><div>' +
-      agents()
+      [...agents()]
+        .sort((a, b) => Number(Boolean(b.leader)) - Number(Boolean(a.leader)))
         .map((a) => check("agents", a.id, a.name, true))
         .join("") + "</div></fieldset>" +
       field(
@@ -755,7 +789,7 @@ $("talk").onclick = async () => {
         'min="1" max="500" required',
       ) +
       "<small>시작하면 이 방의 대기 요청이 취소되고 토론이 끝날 때까지 멘션 호출과 자유발언이 중지됩니다." +
-      (agents().some(a => a.leader) ? " 팀장은 합의나 결론에 도달하면 일찍 종료할 수 있습니다." : "") + "</small>",
+      (agents().some(a => a.leader) ? " 팀장이 첫 발언으로 토론을 시작하며, 전원 최소 2회 발언 후 충분한 논의와 결론에 도달하면 일찍 종료할 수 있습니다." : "") + "</small>",
     async (b, f) => {
       await api("discussion", { room, ...b, agents: f.getAll("agents") });
       await poll();
