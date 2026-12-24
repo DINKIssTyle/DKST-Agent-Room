@@ -2,10 +2,12 @@ package server
 
 import (
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -43,6 +45,8 @@ func (s *Server) manage(t store.Tx, p string, in store.Obj) any {
 		}
 	case "voices":
 		return s.Speech.VoiceList()
+	case "avatar-presets":
+		return s.avatarPresets()
 	case "tunnel-start":
 		s.MCP.ConfigureTunnel(t, in)
 		return func() any { s.MCP.ResumeTunnel(); return store.Obj{} }
@@ -121,7 +125,7 @@ func (s *Server) manage(t store.Tx, p string, in store.Obj) any {
 		mcpState["recent"] = recent
 		mcpState["registrations"] = registrations
 		mcpState["tunnel"] = s.MCP.TunnelStatus(t)
-		return store.Obj{"retention": t.One("select * from retention"), "mcp": mcpState, "serverLogs": serverLogs, "database": filepath.Join(s.Dir, "room.db"), "voices": s.Speech.VoiceList(), "pushDevices": devices, "running": running, "status": status, "config": t.One("select * from config"), "users": t.All("select f.rate as free_rate,f.credit as free_credit, setup.app,setup.contacted,setup.replied,id,name,kind,timeout_min,voice,(select version from avatars where uid=users.id) as avatar,url,model,prompt,history,budget,vision,active,leader,hash is not null as issued,exists(select 1 from key_copies where uid=users.id) as copyable from users left join free_speech f on f.uid=users.id left join participant_setup setup on setup.uid=users.id where kind!='deleted'"), "rooms": t.All("select * from rooms"), "members": t.All("select * from members"), "boards": t.All("select * from boards order by notice desc,room,id"), "speech": s.Speech.Status(), "errors": t.All("select j.id,u.name,j.error from jobs j join users u on u.id=j.uid where state='failed' and j.error<>'' and u.kind!='deleted' order by j.id desc limit 6")}
+		return store.Obj{"avatarPresets": s.avatarPresets(), "retention": t.One("select * from retention"), "mcp": mcpState, "serverLogs": serverLogs, "database": filepath.Join(s.Dir, "room.db"), "voices": s.Speech.VoiceList(), "pushDevices": devices, "running": running, "status": status, "config": t.One("select * from config"), "users": t.All("select f.rate as free_rate,f.credit as free_credit, setup.app,setup.contacted,setup.replied,id,name,kind,timeout_min,voice,(select version from avatars where uid=users.id) as avatar,url,model,prompt,history,budget,vision,active,leader,hash is not null as issued,exists(select 1 from key_copies where uid=users.id) as copyable from users left join free_speech f on f.uid=users.id left join participant_setup setup on setup.uid=users.id where kind!='deleted'"), "rooms": t.All("select * from rooms"), "members": t.All("select * from members"), "boards": t.All("select * from boards order by notice desc,room,id"), "speech": s.Speech.Status(), "errors": t.All("select j.id,u.name,j.error from jobs j join users u on u.id=j.uid where state='failed' and j.error<>'' and u.kind!='deleted' order by j.id desc limit 6")}
 	case "listen":
 		base := ""
 		if in.Str("proxy") == "1" {
@@ -282,4 +286,24 @@ func publicURL(raw string) *url.URL {
 		store.Require(err == nil && port > 0 && port <= 65535, 400, "공개 URL 포트를 확인하세요")
 	}
 	return u
+}
+
+func (s *Server) avatarPresets() []string {
+	entries, err := fs.ReadDir(s.Assets, "admin/presets")
+	if err != nil {
+		return []string{}
+	}
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(entry.Name()))
+		switch ext {
+		case ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif":
+			out = append(out, "/presets/"+entry.Name())
+		}
+	}
+	sort.Strings(out)
+	return out
 }

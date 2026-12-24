@@ -443,10 +443,30 @@ async function edit(id, app) {
     const voices = [...list.builtin, ...list.custom];
     const options = Object.fromEntries(voices.map(v => [v,v]));
     if (u.voice && !voices.includes(u.voice)) options[u.voice] = u.voice + " (파일 없음)";
+    const presets = Array.isArray(state.avatarPresets) ? state.avatarPresets : [];
     modal(
       id ? "참여자 편집" : guided ? appNames[app] + " · " + methodName(app) : "참여자 추가",
       '<div class="row"><div id="avatar-preview"></div><input type="file" id="avatar-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>' +
-        '<button type="button" class="outline" id="avatar-pick">사진 선택</button><button type="button" class="outline" id="avatar-clear">사진 삭제</button></div><small>GIF · 애니메이션 WebP 지원 · 최대 8MB</small>' +
+        (presets.length
+          ? '<button type="button" class="outline" id="avatar-preset-btn" aria-haspopup="true" aria-expanded="false">아바타 선택</button>' +
+            '<div id="avatar-preset-menu" class="avatar-preset-popover" role="menu" hidden><div class="avatar-preset-grid">' +
+            presets
+              .map(
+                (src, i) =>
+                  '<button type="button" class="avatar-preset-item" role="menuitem" data-preset="' +
+                  esc(src) +
+                  '" title="프리셋 아바타 ' +
+                  (i + 1) +
+                  '" aria-label="프리셋 아바타 ' +
+                  (i + 1) +
+                  '"><img src="' +
+                  esc(src) +
+                  '" alt=""></button>',
+              )
+              .join("") +
+            "</div></div>"
+          : "") +
+        '<button type="button" class="outline" id="avatar-pick">파일에서 등록</button><button type="button" class="outline" id="avatar-clear">사진 삭제</button></div><small>GIF · 애니메이션 WebP 지원 · 최대 8MB</small>' +
       field("name", "별칭", u.name, "text", 'required maxlength="32"') +
         (preset ? '<input type="hidden" name="kind" value="' + kind + '">' : select(
           "kind",
@@ -510,22 +530,93 @@ async function edit(id, app) {
         }
       }, guided ? "등록하고 연결하기" : "저장",
     );
-    const form = $("entry"), picker = $("avatar-file"), clear = $("avatar-clear"), pick = $("avatar-pick");
+    const form = $("entry"), picker = $("avatar-file"), clear = $("avatar-clear"), pick = $("avatar-pick"), presetBtn = $("avatar-preset-btn"), presetMenu = $("avatar-preset-menu");
     const preview = () => {
       const photo = avatar ?? u.avatar;
       const isLeader = form.elements.kind.value !== "human" && !!form.elements.leader?.checked;
       $("avatar-preview").innerHTML = avatarMarkup(form.elements.name.value, photo, "", isLeader);
       clear.hidden = !photo;
-      pick.textContent = photo ? "사진 변경" : "사진 선택";
     };
+    const closePresetMenu = () => {
+      if (!presetMenu || presetMenu.hidden) return;
+      presetMenu.hidden = true;
+      presetBtn.setAttribute("aria-expanded", "false");
+    };
+    const positionPresetMenu = () => {
+      if (!presetMenu || presetMenu.hidden) return;
+      const r = presetBtn.getBoundingClientRect();
+      const mw = presetMenu.offsetWidth || 296;
+      const left = Math.max(8, Math.min(r.left, innerWidth - mw - 8));
+      const arrowX = Math.max(16, Math.min(r.left + r.width / 2 - left, mw - 16));
+      presetMenu.style.left = left + "px";
+      presetMenu.style.top = r.bottom + 8 + "px";
+      presetMenu.style.setProperty("--arrow-x", arrowX + "px");
+    };
+    if (presetBtn && presetMenu) {
+      presetBtn.onclick = (e) => {
+        e.stopPropagation();
+        const open = presetMenu.hidden;
+        presetMenu.hidden = !open;
+        presetBtn.setAttribute("aria-expanded", String(open));
+        if (open) positionPresetMenu();
+      };
+      presetMenu.onclick = async (e) => {
+        const item = e.target.closest("[data-preset]");
+        if (!item) return;
+        const src = item.dataset.preset;
+        closePresetMenu();
+        const submit = form.querySelector("button.primary");
+        submit.disabled = pick.disabled = clear.disabled = presetBtn.disabled = true;
+        try {
+          const res = await fetch(src);
+          if (!res.ok) throw Error("아바타를 불러오지 못했습니다.");
+          const blob = await res.blob();
+          const type = blob.type || (src.endsWith(".svg") ? "image/svg+xml" : "image/png");
+          avatar = await readAvatar(new File([blob], src.split("/").pop() || "preset", { type }));
+          if (form.isConnected) preview();
+        } catch (err) {
+          notify(err.message);
+        } finally {
+          submit.disabled = pick.disabled = clear.disabled = presetBtn.disabled = false;
+        }
+      };
+      const onDocClick = (e) => {
+        if (!form.isConnected) {
+          document.removeEventListener("click", onDocClick);
+          document.removeEventListener("keydown", onDocKey, true);
+          removeEventListener("resize", closePresetMenu);
+          return;
+        }
+        if (!presetMenu.hidden && !presetMenu.contains(e.target) && e.target !== presetBtn) {
+          closePresetMenu();
+        }
+      };
+      const onDocKey = (e) => {
+        if (!form.isConnected) {
+          document.removeEventListener("keydown", onDocKey, true);
+          return;
+        }
+        if (e.key === "Escape" && !presetMenu.hidden) {
+          e.preventDefault();
+          e.stopPropagation();
+          closePresetMenu();
+        }
+      };
+      document.addEventListener("click", onDocClick);
+      document.addEventListener("keydown", onDocKey, true);
+      addEventListener("resize", closePresetMenu);
+      const modalBody = form.querySelector(".modal-body");
+      if (modalBody) modalBody.addEventListener("scroll", closePresetMenu);
+    }
     form.elements.name.oninput = preview;
     if (form.elements.leader) form.elements.leader.onchange = preview;
-    pick.onclick = () => picker.click();
-    clear.onclick = () => { avatar = ""; preview(); };
+    pick.onclick = () => { closePresetMenu(); picker.click(); };
+    clear.onclick = () => { closePresetMenu(); avatar = ""; preview(); };
     picker.onchange = async () => {
       if (!picker.files.length) return;
       const submit = form.querySelector("button.primary");
       submit.disabled = pick.disabled = clear.disabled = true;
+      if (presetBtn) presetBtn.disabled = true;
       try {
         avatar = await readAvatar(picker.files[0]);
         if (form.isConnected) preview();
@@ -534,6 +625,7 @@ async function edit(id, app) {
       } finally {
         picker.value = "";
         submit.disabled = pick.disabled = clear.disabled = false;
+        if (presetBtn) presetBtn.disabled = false;
       }
     };
     preview();

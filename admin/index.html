@@ -578,6 +578,71 @@
     .actions .action-menu button.error {
       margin-top: 3px;
     }
+    .avatar-preset-popover {
+      position: fixed;
+      z-index: 40;
+      padding: 10px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      box-shadow: var(--shadow-lg);
+    }
+    .avatar-preset-popover[hidden] {
+      display: none;
+    }
+    .avatar-preset-popover::before,
+    .avatar-preset-popover::after {
+      content: "";
+      position: absolute;
+      left: var(--arrow-x, 28px);
+      transform: translateX(-50%);
+      width: 0;
+      height: 0;
+      border-style: solid;
+    }
+    .avatar-preset-popover::before {
+      top: -7px;
+      border-width: 0 7px 7px 7px;
+      border-color: transparent transparent var(--line) transparent;
+    }
+    .avatar-preset-popover::after {
+      top: -6px;
+      border-width: 0 6px 6px 6px;
+      border-color: transparent transparent var(--bg) transparent;
+    }
+    .avatar-preset-grid {
+      display: grid;
+      grid-template-columns: repeat(5, 48px);
+      gap: 8px;
+      max-height: 232px;
+      overflow-y: auto;
+      padding: 2px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--muted) transparent;
+    }
+    .avatar-preset-item {
+      width: 48px;
+      height: 48px;
+      padding: 0;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      background: var(--soft);
+      overflow: hidden;
+      cursor: pointer;
+      transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+    }
+    .avatar-preset-item:hover,
+    .avatar-preset-item:focus-visible {
+      border-color: var(--accent);
+      transform: scale(1.05);
+      box-shadow: 0 2px 8px color-mix(in srgb, var(--accent) 26%, transparent);
+    }
+    .avatar-preset-item img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
     @media (max-width: 705px) {
       .people-list .item {
         padding-inline: 10px;
