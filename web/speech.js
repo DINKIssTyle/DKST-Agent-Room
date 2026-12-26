@@ -46,6 +46,24 @@ function stopSpeech() {
   window.speechSynthesis?.cancel();
 }
 
+// Device speech uses the rendered message. Keep link labels and paragraph breaks,
+// but do not send literal addresses or code blocks to the device's speech engine.
+function deviceSpeechText(copy) {
+  const content = copy.cloneNode(true);
+  content.querySelectorAll("pre").forEach(el => el.remove());
+  content.querySelectorAll("br,p,li,tr,td,th,blockquote,h1,h2,h3,h4,h5,h6").forEach(el => el.after(" "));
+  content.querySelectorAll("a").forEach(el => {
+    if (/^(?:https?:\/\/|mailto:|www\.)/i.test(el.textContent.trim())) el.replaceWith(" ");
+  });
+  const text = content.textContent
+    .replace(/(?:\b(?:https?|ftps?|wss?|file):\/\/|www\.|mailto:)[^\s<>"'`“”‘’,，。]+/gi, " ")
+    .replace(/[a-z0-9_.+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, " ")
+    .replace(/\b(?:[a-z0-9-]+\.)+(?:com|org|net|edu|gov|info|biz|app|dev|io|ai|kr|jp|uk|me|co|xyz|ly|tv|cloud|shop|site|tech|gg)\b(?::\d+)?(?:[/?#][^\s<>"'`(),，。]*)?/gi, " ")
+    .replace(/[0-9#*]\uFE0F?\u20E3|[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\u200D\uFE0F\u{E0020}-\u{E007F}]+|[ㅋㅎㅠㅜ]{2,}/gu, " ")
+    .replace(/\s+/g, " ").replace(/\s+([.,?!])/g, "$1").trim();
+  return /[\p{L}\p{N}]/u.test(text) ? text : "";
+}
+
 function queueSpeech(m, btn, manual = false) {
   if (manual && speechButton === btn) {
     stopSpeech();
@@ -73,6 +91,7 @@ function queueSpeech(m, btn, manual = false) {
       setSpeechButton(btn, true);
       const v = await api("tts", { room, id: m.id, quality: preferences.quality });
       if (!current()) return;
+      if (v.skipped) return;
       const bytes = Uint8Array.from(atob(v.pcm), c => c.charCodeAt(0)).buffer;
       let data;
       if (v.format === "s16") data = Float32Array.from(new Int16Array(bytes), x => x / 32767);
@@ -92,9 +111,11 @@ function queueSpeech(m, btn, manual = false) {
       if (playing === src) playing = null;
     } catch {
       if (!current()) return;
+      const text = deviceSpeechText(btn.closest("article").querySelector(".copy"));
+      if (!text) return;
       if (!window.speechSynthesis) return notify("사용 가능한 음성 엔진이 없습니다.");
       setSpeechButton(btn, true);
-      const voice = new SpeechSynthesisUtterance(btn.closest("article").querySelector(".copy").innerText);
+      const voice = new SpeechSynthesisUtterance(text);
       voice.lang = "ko-KR";
       notify("기기 음성으로 재생합니다.");
       await new Promise(resolve => {

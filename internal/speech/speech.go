@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +26,7 @@ type Manager struct {
 	mu     sync.Mutex
 	status map[string]string
 	busy   map[string]bool
+	draft  voiceDraft
 }
 
 func New(dir string, logFn func(category, level, summary, detail string)) *Manager {
@@ -39,6 +39,13 @@ func (m *Manager) recordLog(category, level, summary, detail string) {
 	}
 }
 
+func (m *Manager) engineDir(engine string) string {
+	if engine == "tts" {
+		return filepath.Join(m.dir, "pokka")
+	}
+	return filepath.Join(m.dir, engine)
+}
+
 func (m *Manager) Status() store.Obj {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -46,7 +53,7 @@ func (m *Manager) Status() store.Obj {
 	for _, engine := range []string{"tts", "stt"} {
 		state := m.status[engine]
 		if state == "" {
-			if _, e := os.Stat(filepath.Join(m.dir, engine, "ready")); e == nil {
+			if _, e := os.Stat(filepath.Join(m.engineDir(engine), "ready")); e == nil {
 				state = "ready"
 				if engine == "stt" {
 					if _, err := os.Stat(filepath.Join(m.dir, engine, "model", "silero_vad.onnx")); os.IsNotExist(err) {
@@ -69,19 +76,19 @@ func PythonAt(dir string) string {
 	return filepath.Join(dir, "venv", "bin", "python")
 }
 
-func (m *Manager) Install(engine, hf string) {
+func (m *Manager) Install(engine string, migrate func() error) {
 	store.Require(engine == "tts" || engine == "stt", 400, "엔진 오류")
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.status == nil {
 		m.status = map[string]string{}
 	}
-	store.Require(m.status[engine] != "installing", 409, "설치 중입니다")
+	store.Require(!m.busy[engine] && m.status[engine] != "installing", 409, "설치 중입니다")
 	m.status[engine] = "installing"
 	go func() {
 		result := "ready"
 		defer func() { m.mu.Lock(); m.status[engine] = result; m.mu.Unlock() }()
-		dir := filepath.Join(m.dir, engine)
+		dir := m.engineDir(engine)
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			result = "폴더 생성 실패"
 			m.recordLog("speech", "error", strings.ToUpper(engine)+" 폴더 생성 실패", err.Error())
@@ -103,16 +110,13 @@ func (m *Manager) Install(engine, hf string) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 		defer cancel()
 		py := PythonAt(dir)
-		deps := []string{"ptts==0.8.5", "numpy", "huggingface_hub"}
+		deps := []string{"pokka-tts==1.0.5", "soundfile", "numpy", "huggingface_hub"}
 		if engine == "stt" {
 			deps = []string{"transformers[audio]==5.27.0", "torch>=2.4,<3", "numpy>=1.26,<3", "onnxruntime>=1.20,<2"}
 		}
 		for _, args := range [][]string{{uv, "venv", "--allow-existing", "--python", "3.12", filepath.Join(dir, "venv")}, append([]string{uv, "pip", "install", "--python", py}, deps...), {py, "-c", bridge, engine, "install", dir, ""}} {
-			cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-			cmd.Env = append(os.Environ(), "HF_HUB_DISABLE_PROGRESS_BARS=1")
-			if args[0] == py && hf != "" {
-				cmd.Env = append(cmd.Env, "HF_TOKEN="+hf)
-			}
+			cmd := backgroundCommand(ctx, args[0], args[1:]...)
+			cmd.Env = append(os.Environ(), "HF_HUB_DISABLE_PROGRESS_BARS=1", "PYTHONUTF8=1")
 			if out, err := cmd.CombinedOutput(); err != nil {
 				tail := string(out[max(0, len(out)-2000):])
 				cmdDesc := strings.Join(args, " ")
@@ -124,6 +128,13 @@ func (m *Manager) Install(engine, hf string) {
 				if strings.Contains(string(out), "401") || strings.Contains(string(out), "403") {
 					result = "모델 접근 승인과 Hugging Face 토큰을 확인하세요."
 				}
+				return
+			}
+		}
+		if engine == "tts" {
+			if err := migrate(); err != nil {
+				result = "이전 음성 정리 실패 · 다시 설치하세요."
+				m.recordLog("speech", "error", result, err.Error())
 				return
 			}
 		}
@@ -143,26 +154,28 @@ func (m *Manager) Audio(engine string, in store.Obj) func() any {
 		if m.busy == nil {
 			m.busy = make(map[string]bool)
 		}
-		busy := m.busy[engine]
-		m.busy[engine] = true
+		busy := m.busy[engine] || m.status[engine] == "installing"
+		if !busy {
+			m.busy[engine] = true
+		}
 		m.mu.Unlock()
 		store.Require(!busy, 429, "음성 엔진 사용 중")
 		defer func() { m.mu.Lock(); delete(m.busy, engine); m.mu.Unlock() }()
-		dir := filepath.Join(m.dir, engine)
+		dir := m.engineDir(engine)
 		f, e := os.CreateTemp(dir, "speech-")
 		store.Must(e)
 		f.Close()
 		defer os.Remove(f.Name())
 		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, PythonAt(dir), "-c", bridge, engine, "run", dir, f.Name())
+		cmd := backgroundCommand(ctx, PythonAt(dir), "-c", bridge, engine, "run", dir, f.Name())
 		if engine == "tts" {
-			_, files := m.CustomVoices()
-			name := in.Str("voice")
-			if file := files[name]; file != "" {
+			id := in.Str("voice")
+			delete(in, "voice_file")
+			if id != "" && id != "ko" && id != "ko-f" {
+				file := m.voicePath(id)
+				store.Require(file != "", 404, "저장한 음성을 찾을 수 없습니다.")
 				in["voice_file"] = file
-			} else {
-				store.Require(name == "" || name == "default" || slices.Contains(builtInVoices, name), 404, "추가 음성 파일을 찾을 수 없습니다.")
 			}
 		}
 		cmd.Stdin = strings.NewReader(store.Pack(in))
@@ -171,53 +184,13 @@ func (m *Manager) Audio(engine string, in store.Obj) func() any {
 			tail := string(out[max(0, len(out)-2000):])
 			log.Printf("voice: %s", out[max(0, len(out)-400):])
 			m.recordLog("speech", "error", strings.ToUpper(engine)+" 실행 실패", fmt.Sprintf("engine=%s err=%v\n%s", engine, e, tail))
+			if in.Str("reference") != "" {
+				panic(store.Failure{Code: 400, Msg: "음성 복제 실패 · 1초 이상의 선명한 음성 파일을 확인하세요."})
+			}
 			panic(store.Failure{Code: 502, Msg: "음성 처리 실패"})
 		}
 		data, e := os.ReadFile(f.Name())
 		store.Must(e)
 		return json.RawMessage(data)
 	}
-}
-
-var builtInVoices = []string{"Yerin", "Mijin", "Hyesun", "Hyunwoo", "Jinwoo", "Kyungmin"}
-
-func (m *Manager) VoiceFolder() string {
-	return filepath.Join(m.dir, "tts", "custom")
-}
-
-// Resolve only regular files discovered in the local voice directory.
-// Never interpret the stored display name as a filesystem path.
-func (m *Manager) CustomVoices() ([]string, map[string]string) {
-	names := []string{}
-	files := map[string]string{}
-	entries, err := os.ReadDir(m.VoiceFolder())
-	if err != nil && !os.IsNotExist(err) {
-		log.Printf("추가 음성 폴더 읽기 실패: %v", err)
-		m.recordLog("speech", "error", "추가 음성 폴더 읽기 실패", err.Error())
-	}
-	for _, entry := range entries {
-		file := entry.Name()
-		ext := filepath.Ext(file)
-		if strings.HasPrefix(file, ".") || !strings.EqualFold(ext, ".safetensors") || !entry.Type().IsRegular() {
-			continue
-		}
-		name := strings.TrimSuffix(file, ext)
-		if strings.TrimSpace(name) == "" || files[name] != "" {
-			continue
-		}
-		files[name] = filepath.Join(m.VoiceFolder(), file)
-		names = append(names, name)
-	}
-	return names, files
-}
-
-func (m *Manager) VoiceList() store.Obj {
-	custom, files := m.CustomVoices()
-	builtins := []string{}
-	for _, name := range builtInVoices {
-		if files[name] == "" {
-			builtins = append(builtins, name)
-		}
-	}
-	return store.Obj{"custom": custom, "builtin": builtins, "folder": m.VoiceFolder()}
 }

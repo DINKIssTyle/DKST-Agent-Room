@@ -43,6 +43,38 @@ class PronunciationTests(unittest.TestCase):
         self.assertEqual(list(speech_chunks("1개, 1개월, 20개, 2배, 20대, 3:40")),
                          ["한 개, 일 개월, 스무 개, 두 배, 20대, 세 시 사십 분."])
 
+    def test_addresses_and_markdown(self):
+        for address in (
+            "https://example.org/a?x=1&secret=hidden#section",
+            "HTTP://127.0.0.1:8787/room",
+            "http://[::1]:8787/api?items[]=1",
+            "www.example.co.kr/path",
+            "docs.example.dev/test",
+            "<https://example.com/a_(b)>",
+            "test+room@example.co.kr",
+            "[https://example.io](https://example.io)",
+        ):
+            with self.subTest(address=address):
+                self.assertEqual(list(speech_chunks(f"확인 {address} 부탁합니다.")), ["확인 부탁합니다."])
+                self.assertEqual(list(speech_chunks(address)), [])
+        self.assertEqual(list(speech_chunks("참고: [사용 안내](https://example.com/a_(b))입니다.")),
+                         ["참고 사용 안내입니다."])
+
+    def test_chat_markup_and_emoji(self):
+        speech = ("# 알림 👩🏽‍💻\n- [x] **완료** 1️⃣ 🇰🇷!\n"
+                  "```python\nprint(123)\n```\n[1]: https://example.com\n다음 단계 ㅋㅋㅋ")
+        self.assertEqual(list(speech_chunks(speech)), ["알림. 완료! 다음 단계."])
+        for text in ("👩‍👩‍👧‍👦 1️⃣ 🔟 🇰🇷 👍🏻 ❤️", "🎉 https://example.org 🙌", "ㅠㅠ ㅋㅋㅋ", "~~~js\nalert(42)"):
+            self.assertEqual(list(speech_chunks(text)), [])
+
+    def test_values_before_punctuation_removal(self):
+        self.assertEqual(list(speech_chunks("2026-06-01 09:30, 10월")),
+                         ["이천이십육년 유월 일일 아홉 시 삼십 분, 시월."])
+        self.assertEqual(list(speech_chunks("₩12,500, 3.05%, -3℃, 8GB, 50km/h")),
+                         ["만이천오백 원, 삼 점 영오 퍼센트, 마이너스 삼 도, 팔 기가바이트, 시속 오십 킬로미터."])
+        self.assertEqual(list(speech_chunks("CPU와 GPU, API, TTS, STT, MCP")),
+                         ["씨피유와 지피유, 에이피아이, 티티에스, 에스티티, 엠씨피."])
+
     def test_ascii_endings(self):
         self.assertEqual(list(speech_chunks("Hello. 값은 3.5입니다. World.")),
                          ["Hello, 값은 3.5입니다. World!"])

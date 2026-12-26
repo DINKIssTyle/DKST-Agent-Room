@@ -447,7 +447,7 @@ func (s *Server) handler(admin bool) http.Handler {
 		}
 		if r.Method == "POST" {
 			limit := int64(128 << 10)
-			if p == "images" || p == "stt" || (admin && p == "user") {
+			if p == "images" || p == "stt" || (admin && (p == "user" || p == "voice-preview")) {
 				limit = 12 << 20
 			}
 			store.Require(json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(&in) == nil && in != nil, 400, "요청 데이터 또는 크기를 확인하세요")

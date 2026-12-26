@@ -39,7 +39,7 @@ const { chromium } = require("playwright");
         if (web.endsWith("/agent-room")) await assertAnimated(a.locator("#avatar-preview .has-photo"));
       }
       if (keys.length) await a.selectOption("[name=kind]", "rest");
-      if (name==="닷") await a.selectOption("[name=voice]", "테스트 음성.01");
+      if (name==="닷") await a.selectOption("[name=voice]", {label:"테스트 음성.01"});
       await a.click("#entry button.primary");
       keys.push(await a.inputValue("#key"));
       await a.click("#close");
@@ -68,6 +68,7 @@ const { chromium } = require("playwright");
     };
     assert.equal(await a.locator(".people-list .has-photo").count(),2);
     const dot = a.locator(".item").filter({ hasText: "닷" });
+    assert.match(await dot.locator(".grow small").innerText(), /REST API · 테스트 음성\.01/);
     const action = async (label, row = dot) => {
       if (["재발급", "키 취소", "삭제"].includes(label))
         await row.getByRole("button", { name: "더보기" }).click();
@@ -142,8 +143,10 @@ const { chromium } = require("playwright");
     );
     await a.click("#close");
     await a.getByText("음성 엔진", {exact:true}).click();
+    await a.getByRole("button",{name:"음성 관리"}).click();
     await a.getByText("테스트 음성.01",{exact:true}).waitFor();
     await a.getByRole("button",{name:"음성 폴더 열기"}).waitFor();
+    await a.click("#close");
     await a.getByText("서버 설정", { exact: true }).click();
     await a.getByRole("button",{name:"데이터 폴더 열기"}).waitFor();
     await a.getByText(/room\.db$/).waitFor();
@@ -394,6 +397,14 @@ const { chromium } = require("playwright");
     assert(await p.evaluate(() => document.documentElement.classList.contains("dark")));
     assert.deepEqual(await p.locator("#suggest button").allTextContents(), ["@전체", "@뮤즈", "@닷"]);
     assert.equal(await p.innerText("#suggest .has-turn"), "@닷");
+    const cleaned = await p.evaluate(() => {
+      const copy = document.createElement("div");
+      copy.innerHTML = markdown.render("[도움말](https://example.org) https://example.org/abc 👩🏽‍💻 1️⃣ www.example.kr\n\n~~~js\nalert(1)\n~~~");
+      const label = deviceSpeechText(copy);
+      copy.innerHTML = markdown.render("https://example.net 😀 1️⃣");
+      return [label, deviceSpeechText(copy)];
+    });
+    assert.deepEqual(cleaned, ["도움말", ""]);
     const spoken = [];
     await p.route("**/api/v1/tts", route => {
       spoken.push(route.request().postDataJSON());
@@ -508,7 +519,7 @@ const { chromium } = require("playwright");
     assert.equal(await p.getAttribute(".read", "aria-label"), "소리 내어 읽기");
     assert.equal(await p.evaluate(() => playing), null);
     await p.evaluate(() => Object.defineProperty(navigator, "clipboard", {value:{writeText: async s => window.copied = s}}));
-    await p.click(".copy-btn:has(+ .read)");
+    await p.click(".msg-actions:has(.read) .copy-btn");
     assert.equal(await p.evaluate(() => window.copied), reply);
     assert(await p.isHidden("#go-live"));
     await p.evaluate(() => {
@@ -593,7 +604,9 @@ const { chromium } = require("playwright");
       await assertAnimated(p.locator("article:not(.mine) .avatar.has-photo").first());
     }
     await action("편집");
-    assert.equal(await a.inputValue("[name=voice]"),"테스트 음성.01");
+    assert.equal(await a.locator("[name=voice] option:checked").textContent(),"테스트 음성.01 (1명 사용 중)");
+    assert.equal(await a.locator("[name=voice] option[value=ko]").textContent(),"한국어 기본 (1명 사용 중)");
+    assert.equal(await a.locator("[name=voice] option[value=ko-f]").textContent(),"한국어 여성");
     await a.check("[name=allow_free]");
     await a.fill("[name=free_rate]", "1");
     await a.click("#avatar-clear");
@@ -677,7 +690,11 @@ const { chromium } = require("playwright");
       await checkModal(p, "#entry > .primary");
     }
     await p.setViewportSize({width:390,height:844});
-    await p.getByLabel("웬즈데이", {exact:true}).uncheck();
+    // The server shuffles non-leaders. Only Dot has a browser waiting for the first turn.
+    for (const label of await p.locator(".discussion-choices label").all()) {
+      const name = (await label.innerText()).trim();
+      await label.locator("input").setChecked(name === "닷" || name.endsWith("(나)"));
+    }
     await p.click("#entry button.primary");
     await p.waitForSelector("#progress");
     await p.locator("#suggest .ticket-paused").filter({hasText:"웬즈데이"}).waitFor();
@@ -872,6 +889,7 @@ const { chromium } = require("playwright");
       el.getBoundingClientRect().bottom <= el.closest(".modal-body").getBoundingClientRect().bottom));
     await a.click("#entry button.primary");
     await a.waitForSelector("#dialog", {state:"hidden"});
+    assert.match(await dot.locator(".grow small").innerText(), /MCP · .+ · 테스트 음성\.01/);
     await action("편집");
     assert(await a.isChecked("[name=allow_free]"));
     assert.equal(await a.inputValue("[name=free_rate]"), "4");
@@ -879,7 +897,7 @@ const { chromium } = require("playwright");
     await action("연결 관리");
     assert.equal(await a.inputValue("#mcp-url"),dedicated);
     await checkModal(a, "", true);
-    assert.match(await a.inputValue("#instructions"), /agentroom\.requested 및 agentroom\.comment 구독을 유지.*agentroom\.free_speech도 추가로 구독/);
+    assert.match(await a.inputValue("#instructions"), /agentroom\.requested, agentroom\.comment 및 agentroom\.post 구독을 유지.*agentroom\.free_speech도 추가로 구독/);
     assert((await a.inputValue("#instructions")).includes("agentroom.requested"));
     await a.getByText("전용 터널 설정",{exact:true}).click();
     await a.waitForSelector("#tunnel-settings");

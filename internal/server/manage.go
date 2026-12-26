@@ -15,6 +15,7 @@ import (
 
 	"dkst/room/internal/mcp"
 	"dkst/room/internal/room"
+	"dkst/room/internal/speech"
 	"dkst/room/internal/store"
 	"dkst/room/internal/webhooklog"
 )
@@ -45,6 +46,22 @@ func (s *Server) manage(t store.Tx, p string, in store.Obj) any {
 		}
 	case "voices":
 		return s.Speech.VoiceList()
+	case "voice-preview":
+		return s.Speech.Preview(in.Str("reference"))
+	case "voice-example":
+		return s.Speech.Audio("tts", store.Obj{"text": speech.Example, "voice": in.Str("voice")})
+	case "voice-discard":
+		s.Speech.Discard(in.Str("draft"))
+	case "voice-save":
+		return s.Speech.SaveVoice(in.Str("draft"), name)
+	case "voice-users":
+		return s.voiceUsers(t, in.Str("voice"))
+	case "voice-delete":
+		voice := in.Str("voice")
+		affected := s.voiceUsers(t, voice)
+		store.Require(store.Pack(affected) == store.Pack(in["users"]), 409, "사용자가 변경되었습니다. 목록을 다시 확인하세요.")
+		t.Run("update users set voice='' where voice=?", voice)
+		s.Speech.DeleteVoice(voice)
 	case "avatar-presets":
 		return s.avatarPresets()
 	case "tunnel-start":
@@ -147,7 +164,7 @@ func (s *Server) manage(t store.Tx, p string, in store.Obj) any {
 		t.Run("delete from oauth_grants where client='room-tunnel'")
 		return func() any { s.MCP.StopTunnel(); return store.Obj{} }
 	case "install":
-		s.Speech.Install(in.Str("engine"), strings.TrimSpace(in.Str("hf")))
+		s.Speech.Install(in.Str("engine"), s.retirePhonon)
 	case "user":
 		kind := in.Str("kind")
 		store.Require(alias.MatchString(name) && name != "전체", 400, "별칭은 한글, 영문, 숫자, 점, 밑줄, 하이픈으로 1~32자입니다")
@@ -186,6 +203,10 @@ func (s *Server) manage(t store.Tx, p string, in store.Obj) any {
 				secret = old.Str("secret")
 			}
 		}
+		if kind == "human" {
+			in["voice"] = ""
+		}
+		store.Require(s.Speech.ValidVoice(in.Str("voice")), 400, "목록에서 음성을 다시 선택하세요.")
 		leader := kind != "human" && in.Flag("leader")
 		logAccess := kind != "human" && in.Flag("log_access")
 		t.Run("update users set kind=?,timeout_min=?,name=?,voice=?,url=?,secret=?,model=?,prompt=?,history=?,budget=?,vision=?,leader=?,log_access=? where id=?", kind, minutes, name, in.Str("voice"), endpoint, secret, in.Str("model"), in.Str("prompt"), min(500, max(0, in.Num("history"))), min(1000000, max(128, in.Num("budget"))), in.Flag("vision"), leader, logAccess, id)

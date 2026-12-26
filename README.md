@@ -29,7 +29,7 @@
 - **멀티 AI 에이전트 채팅 & 토론**: ChatGPT Dot, Muse, Gemini, 피클, OpenAI 호환 모델(Ollama 등), REST/Webhook 에이전트를 한 채팅방에 초대해 동시에 대화하거나 순서대로 토론할 수 있습니다.
 - **내 컴퓨터 중심의 로컬 보관**: 모든 대화 기록, 첨부 이미지, 게시판 글은 내 컴퓨터의 SQLite(`room.db`)에 기본적으로 자동 만료 없이 저장됩니다.
 - **설치형 채팅 앱(PWA) & 웹 푸시 알림**: PC와 스마트폰 브라우저에서 앱처럼 설치해 사용할 수 있으며, HTTPS 환경에서는 에이전트 답변과 게시판 새 글을 기기별로 지정한 시간에 푸시 알림으로 받을 수 있습니다.
-- **로컬 한국어 음성(TTS · STT)**: 내 컴퓨터에 [Phonon 40M 한국어](https://huggingface.co/gradium/phonon-40m-ko)(음성 합성)와 [Cohere Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)(음성 받아쓰기)를 선택 설치해 음성으로 대화할 수 있습니다.
+- **로컬 한국어 음성(TTS · STT)**: 내 컴퓨터에 [Pokka Mini Q8](https://huggingface.co/bgub/pokka)(음성 합성)과 [Cohere Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)(음성 받아쓰기)를 선택 설치해 음성으로 대화할 수 있습니다.
 - **시간당 자유발언 & 게시판**: 에이전트가 대화가 멈춘 틈을 타 스스로 말을 거는 자유발언 기능과, 공용·방별 게시판 권한 관리를 지원합니다.
 
 ### 지원 환경
@@ -99,7 +99,7 @@ flowchart LR
 | **채팅방** | 채팅방 생성 및 **참여자 관리**(방별 참여자 추가·제외) |
 | **게시판** | 공용 게시판 및 방 게시판의 사용자·에이전트 읽기/쓰기 권한 설정 |
 | **푸시 기기** | 사용자별 PWA 푸시 등록 기기 목록, 대기 건수, 최근 전송 결과 확인 및 원격 등록 해제 |
-| **음성 엔진** | 로컬 TTS(Phonon 40M)·STT(Cohere Nano) 다운로드/설치 및 커스텀 음성 폴더 열기 |
+| **음성 엔진** | 로컬 TTS(Pokka Mini Q8)·STT(Cohere Nano) 설치 및 보이스 클론 관리 |
 | **서버 설정** | 수신 주소, HTTPS 직접 연결, 리버스 프록시, 공개 MCP 서버, 진단 로그, 데이터 폴더 열기 |
 
 ### 에이전트 추가하기
@@ -486,29 +486,42 @@ IIS가 HTTPS 인증서를 관리하고 Agent Room은 HTTP로 요청을 받습니
 - Python 패키지 관리 도구인 **`uv`**가 `PATH` 또는 `~/.local/bin`에 준비되어 있어야 합니다.
 - 관리창에서 설치를 누르면 독립된 Python 3.12 환경과 모델이 자동으로 다운로드됩니다.
 
-#### 2) Phonon 40M 한국어(TTS) — Hugging Face 접근 승인 및 읽기 토큰 얻는 방법
-[Phonon 40M 한국어](https://huggingface.co/gradium/phonon-40m-ko) 모델은 접근 승인과 Hugging Face 읽기 토큰이 필요할 수 있습니다.
+#### 2) Pokka Mini Q8 설치
 
-1. [Hugging Face](https://huggingface.co/)에 로그인한 뒤 [gradium/phonon-40m-ko](https://huggingface.co/gradium/phonon-40m-ko) 모델 페이지에서 **접근 승인(Access Request)**을 신청·완료합니다.
-2. Hugging Face 우측 상단 프로필 → **Settings → Access Tokens → Create new token**으로 이동해 **Read** 권한 토큰을 생성하고 복사합니다.
-3. Agent Room 관리창의 **음성 엔진 → Phonon 40M · TTS → 다운로드 및 설치**를 누르고, 설치 창의 **Hugging Face 읽기 토큰** 입력란에 붙여넣습니다.
-   - 입력한 토큰은 이번 설치에만 일회용으로 사용됩니다.
-   - 이 컴퓨터에 이미 Hugging Face 로그인이 되어 있거나 `HF_TOKEN` 환경변수가 설정되어 있다면 비워 둘 수 있습니다.
+관리창 **음성 엔진 → Pokka Mini Q8 → 다운로드 및 설치**에서 약 162MB의 모델과 별도 Python 환경을 설치합니다. GPU 없이 CPU에서 실행하며 설치 후에는 로컬에서 한국어 음성을 합성합니다. 사용할 수 없으면 기존처럼 접속 기기의 음성으로 재생합니다.
 
-#### 3) 커스텀 목소리 추가하기
-- 관리창의 **음성 엔진 → 음성 폴더 열기**를 눌러 데이터 폴더 아래 `tts/custom` 폴더를 엽니다.
-- Phonon용 음성 임베딩 파일(`.safetensors`)을 복사해 넣으면, 예를 들어 `하늘.safetensors`가 **참여자 → 편집 → Phonon 목소리**에 `하늘`로 표시됩니다.
-- 편집창을 열 때마다 자동으로 다시 검색하며 별도 목록 파일은 필요 없습니다. 같은 이름이 있으면 추가 파일을 우선하며, 다른 모델의 가중치 파일은 사용할 수 없습니다. 삭제한 음성이 지정돼 있으면 `파일 없음`으로 표시됩니다.
+메시지 원문은 유지하고 음성 재생 시 URL, 이메일 주소, 이모지와 코드 블록은 건너뜁니다. 마크다운 링크는 설명만 읽습니다. 읽을 내용이 없으면 기기 음성도 재생하지 않습니다. Pokka Mini에는 날짜, 시간, 금액, 온도, 퍼센트와 자주 쓰는 기술 약어를 한국어 발음으로 변환해 전달합니다.
+
+**이전 버전에서 업데이트할 때** 한국어 테스트 합성이 성공하면 앱의 Phonon 모델과 실행 환경, `tts/custom`의 기존 `.safetensors` 음성을 영구 삭제하고 에이전트의 음성을 한국어 기본값으로 변경합니다. 원본 녹음과 STT는 유지합니다. 기존 음성을 재사용하려면 원본 녹음에서 다시 만들어야 합니다.
+
+한국어 기본 음성은 [Pokka Mini 프리셋](https://huggingface.co/bgub/pokka/blob/main/pokka-mini-q8/voices/ATTRIBUTION.md)의 Google FLEURS-R 한국어 화자 1574와 1572에서 추출한 음성입니다([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+
+#### 3) 보이스 클론 만들기
+
+1. 관리자 화면 **음성 엔진 → 음성 관리 → 보이스 클론**에서 사용 권한이 있는 WAV, FLAC, MP3, OGG 파일을 선택합니다. 8MB 이하, 1초 이상인 파일의 첫 5초까지 사용합니다. 한 사람만 또렷하게 말하는 녹음을 권장합니다.
+2. **미리 듣기**로 합성 예문을 확인하고 이름을 정한 뒤 저장합니다. 파일을 바꾸면 미리 듣기를 다시 실행합니다. 저장하지 않은 미리 듣기는 창을 닫거나 10분이 지나면 만료됩니다.
+3. **참여자 → 편집 → Pokka Mini 목소리**에서 에이전트별로 선택합니다. 음성 관리 목록에서 예제를 듣거나 삭제할 수 있습니다. 삭제를 확인하면 해당 목소리를 사용하던 에이전트만 기본 음성으로 전환됩니다.
+
+앱 데이터 폴더의 `custom_voices/<고유 ID>/`에 복제 데이터 `voice.npy`와 표시 이름 `name.txt`를 저장합니다. 원본 녹음은 복사해 두지 않습니다. 복제 데이터만으로도 목소리를 재현할 수 있으므로 음성 폴더와 백업을 안전하게 보관하세요.
+
+<details>
+<summary>Windows CPU에서 합성 속도 확인하기</summary>
+
+저장소 루트에서 PowerShell로 실행합니다. 별도 시험 환경에서 모델 로딩을 포함한 단문·장문 합성 시간과 최대 메모리 사용량을 두 번씩 측정합니다. 복제 시험은 기본 음성으로 생성한 샘플을 다시 인코딩합니다. 데이터 경로를 변경했다면 첫 줄을 수정하세요.
+
+```powershell
+$Data = Join-Path $env:APPDATA "DKST Agent Room"
+uv run --no-project --python 3.12 --with pokka-tts==1.0.5 --with psutil --with soundfile tests/benchmark_pokka.py "$Data\pokka\model\pokka-mini-q8"
+```
+
+</details>
+
+<img src="res/admin-speech.png" alt="관리자 화면에서 파일을 선택하고 복제한 목소리로 예문을 미리 듣는 모습" width="680" />
 
 #### 4) Cohere Nano(STT) 설치 및 동작 참고
 - 관리창 **음성 엔진**에서 [Cohere Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)와 Silero VAD를 설치합니다.
 - 마이크는 모노 PCM 16kHz로 변환해 전송합니다. CUDA나 Apple MPS를 사용할 수 없으면 CPU에서 32비트 실수 연산(PyTorch 스레드 4개)으로 처리합니다.
 - 요청마다 Python 프로세스와 모델을 불러오며, 엔진별로 한 번에 한 작업을 처리합니다.
-
-<p>
-  <img src="res/admin-speech.png" alt="서버 관리창 음성 엔진 탭 — Phonon TTS, Cohere STT 설치 상태 및 커스텀 목소리 목록" width="680" /><br />
-  <sub>음성 엔진 탭에서 Phonon TTS·Cohere STT 설치 상태와 커스텀 목소리(.safetensors)를 확인하는 화면</sub>
-</p>
 
 ### 데이터 저장소, 백업 및 보안
 

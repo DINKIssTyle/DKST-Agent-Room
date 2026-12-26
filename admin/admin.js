@@ -64,6 +64,13 @@ Object.assign(icons, {
   refresh: "M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6",
 });
 
+function participantNote(u) {
+  const guided = u.app || u.kind === "mcp";
+  const note = guided ? connectionState(u).note : kinds[u.kind];
+  const voice = u.kind === "human" ? "" : " · " + voiceLabel(u.voice);
+  return note + voice + (guided || u.active ? "" : " · 비활성");
+}
+
 function participantActions(u) {
   const id = u.id;
   const guided = u.app || u.kind === "mcp";
@@ -212,9 +219,7 @@ async function refresh(next = tab) {
         .map((u) =>
           item(
             u.name,
-            (u.app || u.kind === "mcp" ? connectionState(u).note : kinds[u.kind] +
-              (u.kind != "human" ? " · " + (u.voice || "기본 음성") : "") +
-              (u.active ? "" : " · 비활성")),
+            participantNote(u),
             participantActions(u),
             avatarMarkup(u.name, u.avatar, "", Boolean(u.leader)),
             serviceChip(u),
@@ -276,7 +281,7 @@ async function refresh(next = tab) {
         .map((k) =>
           item(
             k == "tts"
-              ? "Phonon 40M · TTS"
+              ? "Pokka Mini Q8 · TTS"
               : "Cohere Transcribe 2.0 Nano · STT",
             {
               ready: "설치됨",
@@ -299,13 +304,9 @@ async function refresh(next = tab) {
           ),
         )
         .join("") +
-      '</div><div class="card pad info-card"><div class="between"><strong>Phonon 추가 음성 · ' +
-      state.voices.custom.length + '개</strong><div class="row">' +
-      btn("새로고침", "refresh()") + btn("음성 폴더 열기", "openFolder('voices')", "primary") +
-      '</div></div><p class="muted">Phonon용 .safetensors 파일을 넣으면 참여자 편집에서 파일명으로 선택할 수 있습니다.</p>' +
-      '<small class="status-addr">' + esc(state.voices.folder) + '</small>' +
-      (state.voices.custom.length ? '<p class="status-addr">' + state.voices.custom.map(esc).join(" · ") + '</p>' : "") +
-      '</div><div class="card pad info-card"><strong>설치 전 확인</strong><p class="muted">uv가 필요합니다. Python 3.12와 모델은 별도로 설치됩니다. Hugging Face에서 모델 접근 승인이 필요하면 먼저 승인받고 HF_TOKEN을 설정하세요.</p><small>서버 음성 합성을 사용할 수 없으면 접속 기기의 기본 음성을 사용합니다.</small></div>';
+      '</div><div class="card pad info-card"><div class="between"><strong>저장한 음성 · ' +
+      state.voices.custom.length + '개</strong>' + btn("음성 관리", "manageVoices()", "primary") + '</div>' +
+      '</div><div class="card pad info-card"><strong>설치 전 확인</strong><p class="muted">uv가 필요합니다. Python 3.12와 모델은 별도로 설치됩니다.</p><small>서버 음성 합성을 사용할 수 없으면 접속 기기의 기본 음성을 사용합니다.</small></div>';
   $("body").innerHTML = html;
   bindMcpForms();
   if ($("net")) bindNetwork();
@@ -381,14 +382,7 @@ function installEngine(engine) {
     "음성 엔진 설치",
     "<p>Python 3.12 환경, 의존 패키지와 모델 파일을 다운로드합니다.</p>" +
       (engine === "tts"
-        ? "<small>Phonon은 gradium/phonon-40m-ko 접근 승인이 필요합니다. 기존 Hugging Face 로그인이 있으면 비워 두세요. 입력한 토큰은 이번 설치에만 사용합니다.</small>" +
-          field(
-            "hf",
-            "Hugging Face 읽기 토큰",
-            "",
-            "password",
-            'autocomplete="off"',
-          )
+        ? "<small>Pokka Mini Q8(약 162MB)을 설치합니다. 한국어 합성이 확인되면 기존 Phonon 엔진과 커스텀 음성이 영구 삭제되고 에이전트 음성이 기본값으로 변경됩니다.</small>"
         : ""),
     (v) => save("install", { engine, ...v }),
     "설치 시작",
@@ -441,8 +435,12 @@ async function edit(id, app) {
     const list = await call("voices");
     if (tab !== "people" || ($("dialog").open && !app)) return;
     const voices = [...list.builtin, ...list.custom];
-    const options = Object.fromEntries(voices.map(v => [v,v]));
-    if (u.voice && !voices.includes(u.voice)) options[u.voice] = u.voice + " (파일 없음)";
+    const usage = voiceUsage(users);
+    const options = Object.fromEntries(voices.map(v => {
+      const count = usage.get(v.id);
+      return [v.id, count ? `${v.name} (${count}명 사용 중)` : v.name];
+    }));
+    if (u.voice && !Object.hasOwn(options,u.voice)) options.ko += " (이전 음성 대체)";
     const presets = Array.isArray(state.avatarPresets) ? state.avatarPresets : [];
     modal(
       id ? "참여자 편집" : guided ? appNames[app] + " · " + methodName(app) : "참여자 추가",
@@ -480,9 +478,9 @@ async function edit(id, app) {
         '<small id="mcp-note">참여자 키는 OAuth 승인 화면에서만 입력하세요. REST로 전환하면 OAuth 연결과 터널 구독이 해제됩니다.</small>' +
         select(
           "voice",
-          "Phonon 목소리",
+          "Pokka Mini 목소리",
           options,
-          u.voice || "Yerin",
+          u.voice || "ko",
         ) +
         check("allow_free", 1, "자유발언 허용", !!u.free_rate) +
         '<div class="stack" id="free-options">' +

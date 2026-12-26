@@ -1,5 +1,7 @@
 """Offline Korean speech bridge. Input and output are JSON, audio is base64 PCM."""
 import base64
+import datetime
+import io
 import json
 import sys
 import re
@@ -11,11 +13,10 @@ from pathlib import Path
 def download():
     from huggingface_hub import snapshot_download
     if engine == "tts":
-        snapshot_download("gradium/phonon-40m-ko", revision="465cbb073b089036a411a2b4884be569ef59cc3d",
-                          local_dir=model, allow_patterns=["config.json", "tokenizer.json", "model.q8.gguf", "default-voice.safetensors"])
-        names = ["m53CDWnTOObw46D8", "H0WjBRkRqKpzxPh5", "HCTEsoihszkrGi2w", "6IV9sp4Tw1mEQxLL", "aQtjZAz2UFAnBlsT", "QXVwBfAKlTCQJyrp"]
-        snapshot_download("gradium/phonon-voices", revision="bedb08b99d9e5470eb17fc0005b0049c7e54f748",
-                          local_dir=voices, allow_patterns=["voices.jsonl"] + [f"voices/{x}.safetensors" for x in names])
+        snapshot_download("bgub/pokka", revision="b446ce463298e0b45565b8885c6ab5d74b5e141e",
+                          local_dir=model, allow_patterns=["pokka-mini-q8/*"])
+        # Do not retire the old engine until local Korean synthesis succeeds.
+        process({"text": "안녕하세요.", "quality": "s16"})
     else:
         snapshot_download("CohereLabs/cohere-transcribe-2.0-nano", revision="5c711e69110b7a9759876fe2e1ad4d831ab7bdc8",
                           local_dir=model, allow_patterns=["*.json", "*.safetensors", "*.model", "*.txt", "*.jinja"])
@@ -69,9 +70,22 @@ def _korean_native_modifier(n):
 def _korean_sino_number(n):
     if n == 0:
         return '영'
-    t, o = n // 10, n % 10
-    head = '십' if t == 1 else (_KO_SINO_DIGITS[t] + '십' if t > 1 else '')
-    return head + _KO_SINO_DIGITS[o]
+    groups = []
+    if not 0 <= n < 10**20:
+        return str(n)
+    for scale in ('', '만', '억', '조', '경'):
+        n, group = divmod(n, 10000)
+        if group:
+            words = []
+            for place, unit in enumerate(('', '십', '백', '천')):
+                group, digit = divmod(group, 10)
+                if digit:
+                    words.append(('' if digit == 1 and place else _KO_SINO_DIGITS[digit]) + unit)
+            value = ''.join(reversed(words))
+            groups.append(('' if value == '일' and scale == '만' else value) + scale)
+        if not n:
+            break
+    return ''.join(reversed(groups))
 
 
 def normalize_korean_times(text):
@@ -125,20 +139,110 @@ def normalize_korean_counters(text):
     return _KO_COUNTER_RE.sub(_replace, raw)
 
 
+# Remove chat markup before punctuation or numeric conversion can split an address.
+_LINK = re.compile(r'!?\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)')
+_ADDRESS = re.compile(
+    r"""(?ix)
+    (?: (?:https?|ftps?|wss?|file):// | www\. | mailto: )
+        (?:[^\s<>"'`{}()“”‘’,，。]|\([^()\s]*\))+
+    | (?<![a-z0-9_.+-]) [a-z0-9_.+-]+ @ [a-z0-9.-]+ \.[a-z]{2,}
+    | (?<![a-z0-9_.-]) (?:[a-z0-9-]+\.)+
+        (?:com|org|net|edu|gov|info|biz|app|dev|io|ai|kr|jp|uk|me|co|xyz|ly|tv|cloud|shop|site|tech|gg)
+        (?![a-z0-9_-]) (?::\d+)? (?:[/?\#][^\s<>"'`\[\]{}(),，。]*)?
+    """
+)
+_KEYCAP = re.compile(r'[0-9#*]\ufe0f?\u20e3')
+_CHAT_REACTION = re.compile(r'[ㅋㅎㅠㅜ]{2,}')
+_ABBREVIATIONS = {
+    'AI': '에이아이', 'API': '에이피아이', 'TTS': '티티에스', 'STT': '에스티티',
+    'MCP': '엠씨피', 'CPU': '씨피유', 'GPU': '지피유', 'URL': '유알엘',
+    'PDF': '피디에프', 'USB': '유에스비', 'UI': '유아이', 'UX': '유엑스',
+}
+_ABBREVIATION = re.compile(r'(?<![a-zA-Z])(' + '|'.join(_ABBREVIATIONS) + r')(?![a-zA-Z])')
+
+
+def spoken_lines(text):
+    fence = ''
+    for line in text.splitlines():
+        marker = re.match(r'^\s*(`{3,}|~{3,})', line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not line[marker.end():].strip():
+                fence = ''
+            continue
+        if marker:
+            fence = marker[1]
+            continue
+        if re.match(r'^\s*\[[^\]]+\]:\s*\S+', line):
+            continue
+        line = _LINK.sub(r'\1', line)
+        line = _ADDRESS.sub(lambda m: ' ' + (m[0][-1] if m[0][-1] in '.,!?' else ''), line)
+        line = re.sub(r'\[([^\]]+)\]\[[^\]]*\]', r'\1', line)
+        line = _KEYCAP.sub(' ', line)
+        line = _CHAT_REACTION.sub(' ', line)
+        line = re.sub(r'^\s*[-*+]\s+\[[ xX]\]\s*', '', line)
+        yield _LIST_PREFIX_RE.sub('', line)
+
+
+_DATE = re.compile(r'(?<!\d)(\d{4})([-./])(\d{1,2})\2(\d{1,2})(?!\d)')
+_UNITS = {
+    '원': '원', '달러': '달러', 'km/h': '킬로미터', 'GHz': '기가헤르츠', 'MHz': '메가헤르츠',
+    'Hz': '헤르츠', 'GB': '기가바이트', 'MB': '메가바이트', 'KB': '킬로바이트',
+    'TB': '테라바이트', 'kg': '킬로그램', 'km': '킬로미터', 'cm': '센티미터',
+    'mm': '밀리미터', 'ml': '밀리리터', 'mL': '밀리리터', 'ms': '밀리초',
+    '℃': '도', '°C': '도', '°': '도', '%': '퍼센트',
+}
+_MEASURE = re.compile(r'(?<![\d.])([+−-]?\d+(?:\.\d+)?)\s*(' +
+                      '|'.join(_UNITS) + r')(?![A-Za-z])')
+
+
+def _spoken_month(month):
+    return {6: '유', 10: '시'}.get(month, _korean_sino_number(month)) + '월'
+
+
+def _spoken_date(match):
+    try:
+        date = datetime.date(int(match[1]), int(match[3]), int(match[4]))
+    except ValueError:
+        return match[0]
+    return f'{_korean_sino_number(date.year)}년 {_spoken_month(date.month)} {_korean_sino_number(date.day)}일'
+
+
+def _spoken_measure(match):
+    value, unit = match.groups()
+    sign = {'-': '마이너스 ', '−': '마이너스 ', '+': '플러스 '}.get(value[0], '')
+    whole, dot, fraction = value.lstrip('+-−').partition('.')
+    number = _korean_sino_number(int(whole)) if len(whole) <= 20 else whole
+    if dot:
+        number += ' 점 ' + ''.join('영일이삼사오육칠팔구'[int(c)] for c in fraction)
+    prefix = '시속 ' if unit == 'km/h' and not match.string[:match.start()].rstrip().endswith('시속') else ''
+    return prefix + sign + number + ' ' + _UNITS[unit]
+
+
+def normalize_korean_values(text):
+    text = _DATE.sub(_spoken_date, text)
+    text = re.sub(r'(?<!\d)0?([1-9]|1[0-2])월', lambda m: _spoken_month(int(m[1])), text)
+    text = re.sub(r'(?<=\d),(?=\d{3}(?!\d))', '', text)
+    text = re.sub(r'([₩$])(\d+(?:\.\d+)?)', lambda m: m[2] + ('원' if m[1] == '₩' else ' 달러'), text)
+    text = re.sub(r'(?<=\d)\s*[~～–]\s*(?=\d)', '에서 ', text)
+    text = _MEASURE.sub(_spoken_measure, text)
+    text = re.sub(r'(?<![\w.])[−-](?=\d)', '마이너스 ', text)
+    return _ABBREVIATION.sub(lambda m: _ABBREVIATIONS[m[0]], text)
+
+
 def preprocess_korean_text(text):
     """Run Korean time, counter, special-character silencing, and whitespace normalization in order."""
     raw = str(text or '')
     if not raw:
         return ''
-    # 1. Korean time conversion (before ':' is silenced)
-    out = normalize_korean_times(raw)
-    # 2. Korean native counter conversion (after time conversion)
+    # Interpret meaningful numeric symbols before silencing punctuation.
+    out = normalize_korean_times(normalize_korean_values(raw))
+    # Native counters are applied after time conversion.
     out = re.sub(r'(?<![0-9.,])([1-9][0-9]?)\s?개월',
                  lambda m: _korean_sino_number(int(m[1])) + ' 개월', out)
     out = normalize_korean_counters(out)
-    # 3. Silence undefined special characters
+    # Silence undefined special characters
     out = _KO_SILENT_SYMBOL_RE.sub(' ', out)
-    # 4. Normalize whitespace and punctuation spacing
+    # Normalize whitespace and punctuation spacing
     out = re.sub(r'\s+', ' ', out).strip()
     out = _KO_SPACE_BEFORE_PUNCT_RE.sub(r'\1', out)
     return out
@@ -207,11 +311,11 @@ def select_device_and_dtype(torch_mod):
 
 
 def speech_chunks(text, limit=120):
-    text = re.sub(r'!?\[([^\]]*)\]\([^)]+\)', r'\1', text)
     current = ''
-    for line in text.splitlines():
-        line = preprocess_korean_text(_LIST_PREFIX_RE.sub('', line))
+    for line in spoken_lines(text):
+        line = preprocess_korean_text(line)
         line = re.sub(r'([.,?!])\1+', r'\1', line)
+        line = line.lstrip('.,?! ')
         if not re.search(r'\w', line):
             continue
         if line[-1].isalnum():
@@ -232,19 +336,21 @@ def speech_chunks(text, limit=120):
 
 
 def finish_chunk(text):
-    # Mirror Apple xn-ptts: an unpunctuated ASCII ending would regain a spoken dot.
+    # Korean preprocessing: an unpunctuated ASCII ending would regain a spoken dot.
     text = re.sub(r'(?<=[A-Za-z0-9])\.(?=\s)', ',', text)
     return re.sub(r'([A-Za-z0-9])\.?$', r'\1!', text)
 
 
-def synthesize(tts, data, voice):
+def synthesize(tts, data, voice, chunks=None):
     import numpy as np
-    rate = int(tts.sample_rate or 24000)
+    rate = tts.SAMPLE_RATE
     parts = []
-    for chunk in speech_chunks(data["text"]):
-        samples = np.array(tts.synth(chunk, voice=voice), dtype='<f4').reshape(-1)
-        if not samples.size or not np.isfinite(samples).all():
-            raise ValueError("Invalid Phonon audio")
+    if chunks is None:
+        chunks = speech_chunks(data["text"])
+    for chunk in chunks:
+        samples = np.array(tts.generate(chunk, lang='ko', voice=voice)[0], dtype='<f4').reshape(-1)
+        if not samples.size or not np.isfinite(samples).all() or not samples.any():
+            raise ValueError("Invalid Pokka audio")
         # Avoid hard edges between independently generated waveforms.
         n = min(rate // 200, len(samples) // 2)
         if n:
@@ -329,14 +435,33 @@ def transcribe(audio, model):
 def process(data):
     import numpy as np
     if engine == "tts":
-        import ptts
-        ptts.set_num_threads(4)
-        tts = ptts.TTS(str(model), lang="ko", voice_catalog=str(voices))
-        voice = data.get("voice") or "default"
+        chunks = list(speech_chunks(data["text"]))
+        if not chunks:
+            return {"skipped": True}
+        from pokka import PokkaTTS
+        tts = PokkaTTS.from_pretrained(model / "pokka-mini-q8", backend="cpu")
+        voice = data.get("voice") or "ko"
+        if data.get("reference"):
+            import soundfile as sf
+            raw = base64.b64decode(data["reference"], validate=True)
+            with sf.SoundFile(io.BytesIO(raw)) as src:
+                sr = src.samplerate
+                if src.channels > 2 or not 8000 <= sr <= 192000:
+                    raise ValueError("unsupported channel count or sample rate")
+                clip = src.read(sr * 5, dtype="float32", always_2d=True).mean(axis=1)
+            if len(clip) < sr or not np.isfinite(clip).all() or np.max(np.abs(clip)) < 0.001:
+                raise ValueError("short, invalid or silent clip")
+            voice = tts.encode_voice(clip, sample_rate=sr)
+            result = synthesize(tts, data, voice, chunks)
+            buf = io.BytesIO()
+            np.save(buf, voice, allow_pickle=False)
+            result["embedding"] = base64.b64encode(buf.getvalue()).decode()
+            return result
         if data.get("voice_file"):
-            voice = "dkst_custom_voice"
-            tts.add_voice(voice, data["voice_file"])
-        return synthesize(tts, data, voice)
+            voice = np.load(data["voice_file"], allow_pickle=False)
+            if voice.ndim != 2 or voice.shape[1] != 32 or not 1 <= len(voice) <= 64 or not np.isfinite(voice).all():
+                raise ValueError("invalid voice")
+        return synthesize(tts, data, voice, chunks)
     audio = np.frombuffer(base64.b64decode(data["pcm"], validate=True), dtype="<i2").astype(np.float32) / 32768
     return {"text": transcribe(audio, model)}
 
@@ -345,7 +470,6 @@ if __name__ == "__main__":
     engine, action, folder, output = sys.argv[1:]
     root = Path(folder)
     model = root / "model"
-    voices = root / "voices"
     if action == "install":
         download()
     else:

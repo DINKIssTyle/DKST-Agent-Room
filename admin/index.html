@@ -515,8 +515,7 @@
       line-height: 1;
       flex-shrink: 0;
     }
-    .people-list .item strong,
-    .people-list .item small {
+    .people-list .item strong {
       text-overflow: ellipsis;
       overflow: hidden;
       white-space: nowrap;
@@ -784,6 +783,14 @@
     #retention form { margin-top:14px; }
     .manage-post,.moderate-comment { text-align:left; white-space:pre-wrap; overflow-wrap:anywhere; }
     .moderate-comment { border-top:1px solid var(--line); padding-top:10px; }
+    .voice-panel .row { flex-wrap: wrap; }
+    .voice-panel .between { gap: 8px; flex-wrap: wrap; }
+    .voice-panel .sample { padding: 14px; background: var(--soft); border: 1px dashed var(--line-strong); border-radius: 12px; text-align: center; justify-items: center; }
+    .voice-panel .voice-row { border-top: 1px solid var(--line); padding-top: 12px; }
+    .voice-panel .grow { flex: 1 1 100px; min-width: 0; }
+    .voice-panel small { display: block; }
+    .voice-panel footer { justify-content: flex-end; }
+    .voice-panel [role=status]:empty { display: none; }
   </style>
   <div class="shell">
     <aside id="side"></aside>
@@ -794,5 +801,6 @@
   <script src="/ui.js"></script>
   <script src="/connections.js"></script>
   <script src="/iis.js"></script>
+  <script src="/voices.js"></script>
   <script src="/admin.js"></script>
 </html>

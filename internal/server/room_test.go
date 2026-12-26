@@ -133,7 +133,7 @@ func TestLocalBrowser(t *testing.T) {
 	for _, prefix := range []string{"", "/agent-room"} {
 		t.Run("web"+prefix, func(t *testing.T) {
 			f := setup(t)
-			must(os.WriteFile(f.s.Speech.VoiceFolder()+"/테스트 음성.01.safetensors", []byte("fixture"), 0600))
+			fixtureVoice(f)
 			f.s.WriteClipboard = func(text string) bool { return strings.HasPrefix(text, "room_") }
 			admin := httptest.NewServer(f.s.Desktop())
 			defer admin.Close()
@@ -306,28 +306,81 @@ func TestExpiredReply(t *testing.T) {
 	f.call(a, "messages", obj{"room": 1, "text": "late", "request": 1}, 409)
 }
 
+func fixtureVoice(f fixture) string {
+	id := "pokka-" + strings.Repeat("a", 32)
+	dir := filepath.Join(f.s.Speech.VoiceFolder(), id)
+	must(os.MkdirAll(dir, 0700))
+	must(os.WriteFile(filepath.Join(dir, "voice.npy"), []byte("fixture"), 0600))
+	must(os.WriteFile(filepath.Join(dir, "name.txt"), []byte("테스트 음성.01"), 0600))
+	return id
+}
+
 func TestCustomVoices(t *testing.T) {
 	f := setup(t)
-	dir := filepath.Join(f.s.Dir, "tts", "custom")
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() || dir != f.s.Speech.VoiceFolder() {
-		t.Fatal("missing tts/custom", err)
+	id := fixtureVoice(f)
+	if !strings.Contains(f.call("admin", "voices", obj{}, 200), "테스트 음성.01") {
+		t.Fatal("missing voice")
 	}
-	must(os.MkdirAll(dir+"/ignore.safetensors", 0700))
-	for _, file := range []string{"테스트 음성.01.safetensors", "Second.SAFETENSORS", "Yerin.safetensors", "skip.txt", ".hidden.safetensors"} {
-		must(os.WriteFile(dir+"/"+file, []byte("test"), 0600))
+	f.call("admin", "voice-delete", obj{"voice": "../", "users": []obj{}}, 404)
+	f.call("admin", "voice-save", obj{"name": "invalid", "draft": "fake"}, 409)
+	f.call("admin", "voice-preview", obj{"reference": "x"}, 503)
+	f.call("admin", "user", obj{"name": "기획", "kind": "rest", "voice": id}, 200)
+	f.call("admin", "user", obj{"name": "디자인", "kind": "rest", "voice": "ko-f"}, 200)
+	f.call("admin", "voice-delete", obj{"voice": id, "users": []obj{}}, 409)
+	var users []obj
+	must(json.Unmarshal([]byte(f.call("admin", "voice-users", obj{"voice": id}, 200)), &users))
+	if len(users) != 1 || users[0].Str("name") != "기획" {
+		t.Fatal(users)
 	}
-	names, files := f.s.Speech.CustomVoices()
-	if len(names) != 3 || files["테스트 음성.01"] == "" || files["Second"] == "" {
-		t.Fatal(names)
+	f.call("admin", "voice-delete", obj{"voice": id, "users": users}, 200)
+	if f.s.Speech.ValidVoice(id) {
+		t.Fatal("deleted voice still present")
 	}
-	if strings.Count(f.call("admin", "voices", obj{}, 200), "Yerin") != 1 {
-		t.Fatal("duplicate")
-	}
-	must(os.Remove(files["Second"]))
-	if strings.Contains(f.call("admin", "voices", obj{}, 200), "Second") {
-		t.Fatal("stale voice")
-	}
+	f.s.Transaction(func(tr tx) any {
+		if tr.One("select voice from users where name='기획'").Str("voice") != "" || tr.One("select voice from users where name='디자인'").Str("voice") != "ko-f" {
+			t.Fatal("wrong fallback")
+		}
+		return nil
+	})
 	f.call("admin", "open-folder", obj{"folder": "unexpected"}, 400)
+}
+
+func TestRetirePhonon(t *testing.T) {
+	f := setup(t)
+	old := filepath.Join(f.s.Dir, "tts")
+	for _, path := range []string{"ready", "custom/old.SAFETENSORS", "custom/original.wav", "model/model.q8.gguf", "voices/voices/id.safetensors", "venv/pyvenv.cfg"} {
+		p := filepath.Join(old, path)
+		must(os.MkdirAll(filepath.Dir(p), 0700))
+		must(os.WriteFile(p, []byte("test"), 0600))
+	}
+	if f.s.Speech.Status().Str("tts") != "missing" {
+		t.Fatal("old installation marked ready")
+	}
+	f.user("닷", "rest", "")
+	_, e := f.s.DB.Exec("update users set voice='Yerin'")
+	must(e)
+	must(f.s.retirePhonon())
+	for _, path := range []string{"ready", "custom/old.SAFETENSORS", "model/model.q8.gguf", "voices/voices/id.safetensors", "venv"} {
+		if _, err := os.Stat(filepath.Join(old, path)); !os.IsNotExist(err) {
+			t.Fatal(path, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(old, "custom", "original.wav")); err != nil {
+		t.Fatal(err)
+	}
+	var voice string
+	must(f.s.DB.QueryRow("select voice from users where name='닷'").Scan(&voice))
+	if voice != "" {
+		t.Fatal(voice)
+	}
+	id := fixtureVoice(f)
+	_, e = f.s.DB.Exec("update users set voice=? where name='닷'", id)
+	must(e)
+	must(f.s.retirePhonon())
+	must(f.s.DB.QueryRow("select voice from users where name='닷'").Scan(&voice))
+	if voice != id || !f.s.Speech.ValidVoice(id) {
+		t.Fatal("repeated migration dropped voice")
+	}
 }
 
 func TestBroadcastRequests(t *testing.T) {
