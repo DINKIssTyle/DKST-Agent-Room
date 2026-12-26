@@ -63,7 +63,7 @@ func retentionPlan(t store.Tx, cfg store.Obj, now int64, apply bool) store.Obj {
 		out["bytes"] = out.Num("bytes") + row.Num("size")
 	}
 	if cfg.Num("logs") > 0 {
-		out["logs"] = t.One(`select (select count(*) from mcp_delivery_log where at<=?)+(select count(*) from jobs where error<>'' and created<=?) as n`, cutoff("logs"), cutoff("logs")).Num("n")
+		out["logs"] = t.One(`select (select count(*) from mcp_delivery_log where at<=?)+(select count(*) from jobs where error<>'' and created<=?)+(select count(*) from log_access_audit where at<=?) as n`, cutoff("logs"), cutoff("logs"), cutoff("logs")).Num("n")
 	}
 	if !apply {
 		return out
@@ -74,12 +74,14 @@ func retentionPlan(t store.Tx, cfg store.Obj, now int64, apply bool) store.Obj {
 	}
 	if cfg.Num("logs") > 0 {
 		t.Run("delete from mcp_delivery_log where at<=?", cutoff("logs"))
+		t.Run("delete from log_access_audit where at<=?", cutoff("logs"))
 		t.Run("update jobs set error='' where error<>'' and created<=?", cutoff("logs"))
 	}
 	t.Run("delete from push_queue where message in old_messages or post in old_posts")
 	t.Run("delete from mcp_outbox where job in old_jobs")
 	t.Run("delete from jobs where id in old_jobs")
 	t.Run("delete from discussions where not active and id in (select discussion from messages where id in old_messages) and id not in (select discussion from messages where id not in old_messages and discussion>0)")
+	t.Run("delete from message_reactions where message in old_messages")
 	t.Run("delete from messages where id in old_messages")
 	t.Run("update messages set image=0,image_expired=1 where image>0 and image in old_images")
 	t.Run("delete from images where id in old_images")

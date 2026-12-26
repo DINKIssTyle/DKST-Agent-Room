@@ -27,6 +27,7 @@ type Service struct {
 	done      <-chan struct{}
 	isRunning func() bool
 	speech    *speech.Manager
+	logReader func(store.Tx, store.Obj, store.Obj) store.Obj
 	Polling   PollTracker
 }
 
@@ -37,6 +38,10 @@ func New(db *sql.DB, done <-chan struct{}, isRunning func() bool, sp *speech.Man
 		isRunning: isRunning,
 		speech:    sp,
 	}
+}
+
+func (s *Service) SetLogReader(fn func(store.Tx, store.Obj, store.Obj) store.Obj) {
+	s.logReader = fn
 }
 
 var mention = regexp.MustCompile(`(?:^|[[:space:]\p{Zs}])@[ \t\p{Zs}]*([가-힣a-zA-Z0-9_.-]+)`)
@@ -52,7 +57,7 @@ func ChatTargets(text string) (map[string]bool, bool) {
 
 func CancelJobs(t store.Tx, where string, id int, why string) {
 	t.Run("update discussions set active=0 where id in(select discussion from jobs where state in ('pending','sending','sent') and "+where+")", id)
-	t.Run("update jobs set state='failed',error=? where state in ('pending','sending','sent') and "+where, why, id)
+	t.Run("update jobs set state='failed',error=?,failed_at=unixepoch() where state in ('pending','sending','sent') and "+where, why, id)
 }
 
 // Freeze the estimate at assignment, including for jobs waiting behind another reply.
@@ -225,6 +230,79 @@ func Reply(t store.Tx, job store.Obj, text string, image int) int {
 const timeline = "select m.*,u.name,u.kind,u.leader,(select version from avatars where uid=u.id) as avatar from messages m join users u on m.uid=u.id "
 const eventSQL = "select j.id,j.free,j.room,j.message,j.discussion,j.created+j.timeout_min*60-unixepoch() as remaining,m.text,m.image,u.name,d.topic,d.details,case when j.discussion>0 and d.active and json_array_length(d.agents)>0 and d.count>=2*json_array_length(d.agents) then (select leader from users where id=j.uid) else 0 end as can_finish from jobs j left join messages m on j.message=m.id left join users u on u.id=m.uid left join discussions d on j.discussion=d.id "
 
+func agentReadWatermark(t store.Tx, room int) int {
+	row := t.One(`select max(v) as high from (
+		select coalesce(max(last_msg),0) as v from agent_reads where room=?
+		union all
+		select coalesce(max(message),0) as v from jobs where room=? and message>0 and (state in ('sending','sent','done') or fetched_at is not null)
+	)`, room, room)
+	return row.Num("high")
+}
+
+func agentSeenMessage(t store.Tx, room, msgID int) bool {
+	if t.One("select 1 from agent_reads where room=? and last_msg>=? limit 1", room, msgID) != nil {
+		return true
+	}
+	if t.One("select 1 from jobs where room=? and message=? and (state in ('sending','sent','done') or fetched_at is not null) limit 1", room, msgID) != nil {
+		return true
+	}
+	if t.One("select 1 from messages m join users u on u.id=m.uid where m.room=? and m.id>? and u.kind!='human' limit 1", room, msgID) != nil {
+		return true
+	}
+	return false
+}
+
+func reactionSummary(t store.Tx, msgID, uid int) (int, int, string, []store.Obj) {
+	rows := t.All("select r.uid,u.name,r.reaction from message_reactions r join users u on u.id=r.uid where r.message=? order by r.updated,r.uid", msgID)
+	likes, dislikes := 0, 0
+	mine := ""
+	for _, r := range rows {
+		switch r.Str("reaction") {
+		case "like":
+			likes++
+		case "dislike":
+			dislikes++
+		}
+		if r.Num("uid") == uid {
+			mine = r.Str("reaction")
+		}
+	}
+	return likes, dislikes, mine, rows
+}
+
+func enrichMessages(t store.Tx, room, uid int, human bool, msgs []store.Obj) []store.Obj {
+	if len(msgs) == 0 {
+		return msgs
+	}
+	if !human {
+		maxID := 0
+		for _, m := range msgs {
+			if id := m.Num("id"); id > maxID {
+				maxID = id
+			}
+		}
+		if maxID > 0 {
+			t.Run("insert into agent_reads(room,uid,last_msg) values(?,?,?) on conflict(room,uid) do update set last_msg=max(last_msg,excluded.last_msg)", room, uid, maxID)
+		}
+	}
+	for _, m := range msgs {
+		id := m.Num("id")
+		likes, dislikes, mine, rows := reactionSummary(t, id, uid)
+		m["likes"] = likes
+		m["dislikes"] = dislikes
+		if mine != "" {
+			m["my_reaction"] = mine
+		}
+		if len(rows) > 0 {
+			m["reactions"] = rows
+		}
+		if human && m.Num("uid") == uid {
+			m["deletable"] = !agentSeenMessage(t, room, id)
+		}
+	}
+	return msgs
+}
+
 func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 	uid, r := u.Num("id"), in.Num("room")
 	human := u.Str("kind") == "human"
@@ -255,6 +333,7 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 		events := t.All(eventSQL+"where j.uid=? and j.created+j.timeout_min*60>unixepoch() and j.state in ('pending','sent','sending') order by j.id limit 100", uid)
 		notice := NoticeSummary(t)
 		for _, job := range events {
+			t.Run("update jobs set fetched_at=unixepoch() where id=? and fetched_at is null", job.Num("id"))
 			if job.Flag("free") {
 				DescribeFree(job)
 			} else if job.Flag("can_finish") {
@@ -278,6 +357,10 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 		return Notices(t, uid, in.Num("after"), in.Flag("recent"))
 	case "GET post-notices":
 		return PostNotices(t, uid, in.Num("after"), in.Flag("recent"))
+	case "GET server-logs":
+		store.Require(!human && u.Flag("log_access"), 403, "서버 로그 조회 권한이 없습니다")
+		store.Require(s.logReader != nil, 503, "서버 로그 조회를 사용할 수 없습니다")
+		return s.logReader(t, u, in)
 	case "POST stt":
 		store.Require(human, 403, "사용자 전용")
 		return s.speech.Audio("stt", in)
@@ -313,16 +396,53 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 			left := t.All("select * from ("+timeline+"where room=? and m.id<=? order by m.id desc limit 50) order by id", r, center)
 			store.Require(len(left) > 0 && left[len(left)-1].Num("id") == center, 404, "메시지를 찾을 수 없습니다")
 			right := t.All(timeline+"where room=? and m.id>? order by m.id limit 50", r, center)
-			return store.Obj{"messages": append(left, right...), "older": len(left) == 50, "newer": len(right) == 50}
+			return store.Obj{"messages": enrichMessages(t, r, uid, human, append(left, right...)), "older": len(left) == 50, "newer": len(right) == 50}
 		}
 		if in.Flag("forward") {
-			return t.All(timeline+"where room=? and m.id>? order by m.id limit 100", r, in.Num("after"))
+			return enrichMessages(t, r, uid, human, t.All(timeline+"where room=? and m.id>? order by m.id limit 100", r, in.Num("after")))
 		}
 		before := in.Num("before")
 		if before == 0 {
 			before = 1 << 53
 		}
-		return t.All("select * from ("+timeline+"where room=? and m.id<? and m.id>? order by m.id desc limit 100) order by id", r, before, in.Num("after"))
+		return enrichMessages(t, r, uid, human, t.All("select * from ("+timeline+"where room=? and m.id<? and m.id>? order by m.id desc limit 100) order by id", r, before, in.Num("after")))
+	case "POST messages/react":
+		store.Require(human, 403, "사용자 전용")
+		msgID := in.Num("message")
+		reaction := strings.TrimSpace(in.Str("reaction"))
+		store.Require(msgID > 0 && (reaction == "" || reaction == "like" || reaction == "dislike"), 400, "반응 설정 오류")
+		m := t.One("select m.id,u.kind from messages m join users u on u.id=m.uid where m.id=? and m.room=?", msgID, r)
+		store.Require(m != nil, 404, "메시지를 찾을 수 없습니다")
+		store.Require(m.Str("kind") != "human", 400, "에이전트 메시지에만 반응할 수 있습니다")
+		prev := t.One("select reaction from message_reactions where message=? and uid=?", msgID, uid)
+		if reaction == "" || (prev != nil && prev.Str("reaction") == reaction) {
+			t.Run("delete from message_reactions where message=? and uid=?", msgID, uid)
+		} else {
+			t.Run("insert into message_reactions(message,uid,reaction,updated) values(?,?,?,unixepoch()) on conflict(message,uid) do update set reaction=excluded.reaction,updated=unixepoch()", msgID, uid, reaction)
+		}
+		likes, dislikes, mine, rows := reactionSummary(t, msgID, uid)
+		out := store.Obj{"id": msgID, "likes": likes, "dislikes": dislikes, "my_reaction": mine}
+		if len(rows) > 0 {
+			out["reactions"] = rows
+		}
+		return out
+	case "POST messages/delete":
+		store.Require(human, 403, "사용자 전용")
+		msgID := in.Num("message")
+		store.Require(msgID > 0, 400, "메시지 ID 필요")
+		m := t.One("select id,uid,discussion from messages where id=? and room=?", msgID, r)
+		store.Require(m != nil, 404, "메시지를 찾을 수 없습니다")
+		store.Require(m.Num("uid") == uid, 403, "본인 메시지만 삭제할 수 있습니다")
+		store.Require(!agentSeenMessage(t, r, msgID), 409, "에이전트가 이미 확인한 메시지는 삭제할 수 없습니다")
+		t.Run("delete from mcp_outbox where job in (select id from jobs where message=? and state='pending')", msgID)
+		t.Run("update jobs set state='cancelled' where message=? and state='pending'", msgID)
+		t.Run("delete from push_queue where message=?", msgID)
+		t.Run("delete from message_reactions where message=?", msgID)
+		if d := m.Num("discussion"); d > 0 {
+			t.Run("update discussions set active=0,waiting=0 where id=?", d)
+		}
+		t.Run("delete from messages where id=? and room=? and uid=?", msgID, r, uid)
+		return store.Obj{"ok": true, "id": msgID}
 	case "GET images":
 		img := t.One("select data from images where id=? and room=?", in.Num("id"), r)
 		store.Require(img != nil, 404, "이미지 없음")
@@ -373,7 +493,7 @@ func (s *Service) API(t store.Tx, u store.Obj, path string, in store.Obj) any {
 			now := time.Now().UnixMilli()
 			tickets := t.All(`select f.uid from free_speech f join members m on m.uid=f.uid
 				join users u on u.id=f.uid where m.room=? and u.active and f.credit=1`, r)
-			return store.Obj{"discussion": discussion, "tickets": tickets, "turns": Turns(t, r), "polls": s.Polling.Predictions(t, r, now), "now_ms": now}
+			return store.Obj{"discussion": discussion, "tickets": tickets, "turns": Turns(t, r), "polls": s.Polling.Predictions(t, r, now), "agent_read_id": agentReadWatermark(t, r), "now_ms": now}
 		}
 		return discussion
 	case "POST finish-discussion":

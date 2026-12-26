@@ -1,4 +1,5 @@
-const markdown = window.markdownit({ html: false, breaks: true }).disable("image");
+const markdown = window.markdownit({ html: false, breaks: true, linkify: true }).disable("image");
+markdown.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
 markdown.validateLink = url => /^(https?:\/\/|mailto:)/i.test(url);
 markdown.renderer.rules.link_open = (tokens, i, options, env, renderer) => {
   tokens[i].attrSet("target", "_blank");

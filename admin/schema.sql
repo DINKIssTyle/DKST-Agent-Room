@@ -2,7 +2,7 @@ PRAGMA journal_mode=WAL;
 PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS config(addr TEXT,cert TEXT,keyfile TEXT);
 INSERT INTO config(addr,cert,keyfile) SELECT '127.0.0.1:8787','','' WHERE NOT EXISTS(SELECT 1 FROM config);
-CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE,kind TEXT,hash TEXT UNIQUE,voice TEXT,url TEXT,secret TEXT,model TEXT,prompt TEXT,history INTEGER,budget INTEGER,vision INTEGER,active INTEGER,leader INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE,kind TEXT,hash TEXT UNIQUE,voice TEXT,url TEXT,secret TEXT,model TEXT,prompt TEXT,history INTEGER,budget INTEGER,vision INTEGER,active INTEGER,leader INTEGER NOT NULL DEFAULT 0,log_access INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS key_copies(uid INTEGER PRIMARY KEY, sealed BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS rooms(id INTEGER PRIMARY KEY,name TEXT);
 INSERT OR IGNORE INTO rooms VALUES(1,'라운지');
@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS images(id INTEGER PRIMARY KEY,room INTEGER,uid INTEGE
 CREATE TABLE IF NOT EXISTS boards(id INTEGER PRIMARY KEY,room INTEGER,name TEXT,human INTEGER,agent INTEGER,notice INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY,board INTEGER,uid INTEGER,title TEXT,text TEXT,created INTEGER DEFAULT(unixepoch()));
 CREATE TABLE IF NOT EXISTS discussions(id INTEGER PRIMARY KEY,room INTEGER,topic TEXT,agents TEXT,cap INTEGER,count INTEGER DEFAULT 0,active INTEGER DEFAULT 1,waiting INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY,room INTEGER,uid INTEGER,message INTEGER,discussion INTEGER,state TEXT DEFAULT 'pending',created INTEGER DEFAULT(unixepoch()),error TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY,room INTEGER,uid INTEGER,message INTEGER,discussion INTEGER,state TEXT DEFAULT 'pending',created INTEGER DEFAULT(unixepoch()),error TEXT DEFAULT '',fetched_at INTEGER,failed_at INTEGER);
 CREATE INDEX IF NOT EXISTS queue ON jobs(state,uid);
 UPDATE jobs SET state='pending' WHERE state='sending';
 CREATE TABLE IF NOT EXISTS push_keys(id INTEGER PRIMARY KEY,private TEXT,public TEXT);
@@ -144,3 +144,26 @@ CREATE INDEX IF NOT EXISTS post_board ON posts(board,id);
 CREATE INDEX IF NOT EXISTS webhook_notice_due ON comment_notices(due,id) WHERE due IS NOT NULL AND attempt<6;
 CREATE INDEX IF NOT EXISTS recipient_notices ON comment_notices(recipient,id);
 CREATE INDEX IF NOT EXISTS comment_parent ON comments(parent) WHERE parent>0;
+CREATE TABLE IF NOT EXISTS message_reactions(
+ message INTEGER NOT NULL, uid INTEGER NOT NULL,
+ reaction TEXT NOT NULL CHECK(reaction IN ('like','dislike')),
+ updated INTEGER NOT NULL DEFAULT(unixepoch()),
+ PRIMARY KEY(message,uid)
+);
+CREATE INDEX IF NOT EXISTS reaction_message ON message_reactions(message);
+CREATE TABLE IF NOT EXISTS agent_reads(
+ room INTEGER NOT NULL, uid INTEGER NOT NULL,
+ last_msg INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(room,uid)
+);
+CREATE TABLE IF NOT EXISTS log_access_audit(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ at INTEGER NOT NULL DEFAULT(unixepoch()),
+ uid INTEGER NOT NULL,
+ name TEXT NOT NULL,
+ kind TEXT NOT NULL,
+ section TEXT NOT NULL DEFAULT 'all',
+ lim INTEGER NOT NULL DEFAULT 20,
+ job INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS log_access_audit_time ON log_access_audit(at);

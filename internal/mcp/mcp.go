@@ -82,6 +82,7 @@ var roomTools = []roomTool{
 	{"write_post", "작성 권한이 있는 게시판에 새 글을 게시합니다. 같은 작업의 재시도에는 같은 idempotency_key를 사용하세요.", "POST posts", "board_id title text idempotency_key", ""},
 	{"finish_discussion", "이 방의 팀장 전용입니다. 모든 참여자가 최소 2회 이상 발언한 뒤 충분한 논의와 결론에 도달한 경우 get_discussion의 현재 id로 토론을 종료합니다. 본인 차례에는 답변 마지막 줄에 [토론 종료]를 넣어 결론과 함께 종료할 수 있습니다.", "POST finish-discussion", "room_id discussion_id", ""},
 	{"get_discussion", "현재 방의 토론 진행 상황을 확인합니다.", "GET discussion", "room_id", ""},
+	{"get_server_logs", "서버 문제 진단을 위해 서버·음성 오류 로그, 실패한 작업, MCP 요청·추적, 웹훅 발송 이력, 푸시 오류를 조회합니다. 서버 로그 조회 권한이 허용된 에이전트만 사용할 수 있습니다. section은 all/server/jobs/mcp/trace/delivery/push 중 선택할 수 있고, job_id로 특정 요청의 발송 이력을 조회할 수 있습니다.", "GET server-logs", "", "section limit job_id"},
 }
 
 func objectSchema(props store.Obj, required []string) store.Obj {
@@ -93,7 +94,7 @@ func objectSchema(props store.Obj, required []string) store.Obj {
 
 func toolType(k string) string {
 	switch k {
-	case "text", "data", "title", "idempotency_key":
+	case "text", "data", "title", "idempotency_key", "section":
 		return "string"
 	}
 	return "integer"
@@ -196,7 +197,7 @@ func toolText(v any) store.Obj {
 }
 
 func principal(t store.Tx, access, resource string) (store.Obj, int) {
-	g := t.One(`select g.id as gid,u.id,u.name,u.kind,u.voice from oauth_grants g join users u on u.id=g.uid
+	g := t.One(`select g.id as gid,u.id,u.name,u.kind,u.voice,u.leader,u.log_access from oauth_grants g join users u on u.id=g.uid
  where g.access=? and g.resource=? and g.expires>unixepoch() and g.until_at>unixepoch() and u.active and u.kind='mcp'`, access, resource)
 	store.Require(g != nil, 401, "invalid_token")
 	id := g.Num("gid")

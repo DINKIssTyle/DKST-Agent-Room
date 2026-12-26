@@ -240,6 +240,7 @@ func RegistrationFields(raw json.RawMessage) store.Obj {
 func (s *Service) Mount(mux *http.ServeMux) {
 	for _, path := range []string{"/mcp", "/oauth/authorize", "/oauth/token", "/oauth/register", "/oauth/revoke", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server"} {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			started := time.Now()
 			response := &mcpResponse{ResponseWriter: w, status: http.StatusOK}
 			s.mcpHTTP(response, r)
 			// Keep only route metadata and a bounded, untrusted DCR display name.
@@ -250,7 +251,22 @@ func (s *Service) Mount(mux *http.ServeMux) {
 				method = "OTHER"
 			}
 			now := time.Now()
-			entry := store.Obj{"at": now.Unix(), "ms": now.UnixMilli(), "errorCode": response.errorCode, "method": method, "path": path, "status": response.status}
+			entry := store.Obj{
+				"at":          now.Unix(),
+				"at_ms":       now.UnixMilli(),
+				"at_utc":      now.UTC().Format("2006-01-02T15:04:05.000Z"),
+				"duration_ms": time.Since(started).Milliseconds(),
+				"errorCode":   response.errorCode,
+				"method":      method,
+				"path":        path,
+				"status":      response.status,
+			}
+			if response.status == http.StatusUnauthorized && response.errorCode == "empty_rpc_body" {
+				entry["oauth_probe"] = true
+			}
+			if path == "/mcp" && method == "GET" && response.status == http.StatusMethodNotAllowed {
+				entry["note"] = "stateless_post_only"
+			}
 			if path == "/oauth/register" && method == "POST" {
 				entry["client_name"] = response.clientName
 				entry["registration_error"] = response.registrationError
@@ -544,7 +560,10 @@ func (s *Service) Trace() store.Obj {
 	n := 0
 	for i := len(s.recentMCP) - 1; i >= 0; i-- {
 		r := s.recentMCP[i]
-		ms := r["ms"].(int64)
+		ms, ok := r["at_ms"].(int64)
+		if !ok {
+			ms, _ = r["ms"].(int64)
+		}
 		if ms <= start.UnixMilli() || ms > end.UnixMilli() {
 			continue
 		}

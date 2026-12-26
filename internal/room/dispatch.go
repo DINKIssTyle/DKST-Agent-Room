@@ -35,7 +35,7 @@ func (s *Service) Dispatch() {
 				job := store.Transaction(s.db, func(t store.Tx) any {
 					ExpireFree(t)
 					t.Run("update discussions set active=0 where id in (select discussion from jobs where state in ('pending','sent','sending') and created+timeout_min*60<=unixepoch())")
-					t.Run("update jobs set state='failed',error=timeout_min||'분간 응답 없음' where state in ('pending','sent','sending') and created+timeout_min*60<=unixepoch()")
+					t.Run("update jobs set state='failed',error=timeout_min||'분간 응답 없음',failed_at=unixepoch() where state in ('pending','sent','sending') and created+timeout_min*60<=unixepoch()")
 					ScheduleFree(t)
 					if len(slots) == cap(slots) {
 						return store.Obj(nil)
@@ -127,7 +127,7 @@ func (s *Service) Deliver(j store.Obj) {
 				Reply(t, j, text, 0)
 			}
 		} else {
-			t.Run("update jobs set state='sent' where id=?", id)
+			t.Run("update jobs set state='sent',fetched_at=coalesce(fetched_at,unixepoch()) where id=?", id)
 		}
 		return nil
 	})
@@ -168,6 +168,16 @@ func completion(t store.Tx, a, event store.Obj) store.Obj {
 		text := m.Str("name") + ": " + m.Str("text")
 		if event.Str("details") != "" && m.Num("discussion") == event.Num("discussion") && m.Str("kind") == "human" && strings.HasPrefix(m.Str("text"), "토론 · ") {
 			text = m.Str("name") + ": 토론 시작"
+		}
+		if likes, dislikes, _, _ := reactionSummary(t, m.Num("id"), 0); likes > 0 || dislikes > 0 {
+			parts := []string{}
+			if likes > 0 {
+				parts = append(parts, fmt.Sprintf("좋아요 %d", likes))
+			}
+			if dislikes > 0 {
+				parts = append(parts, fmt.Sprintf("싫어요 %d", dislikes))
+			}
+			text += " [반응: " + strings.Join(parts, ", ") + "]"
 		}
 		count, e := codec.Count(text)
 		store.Must(e)

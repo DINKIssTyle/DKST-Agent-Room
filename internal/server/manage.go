@@ -125,7 +125,8 @@ func (s *Server) manage(t store.Tx, p string, in store.Obj) any {
 		mcpState["recent"] = recent
 		mcpState["registrations"] = registrations
 		mcpState["tunnel"] = s.MCP.TunnelStatus(t)
-		return store.Obj{"avatarPresets": s.avatarPresets(), "retention": t.One("select * from retention"), "mcp": mcpState, "serverLogs": serverLogs, "database": filepath.Join(s.Dir, "room.db"), "voices": s.Speech.VoiceList(), "pushDevices": devices, "running": running, "status": status, "config": t.One("select * from config"), "users": t.All("select f.rate as free_rate,f.credit as free_credit, setup.app,setup.contacted,setup.replied,id,name,kind,timeout_min,voice,(select version from avatars where uid=users.id) as avatar,url,model,prompt,history,budget,vision,active,leader,hash is not null as issued,exists(select 1 from key_copies where uid=users.id) as copyable from users left join free_speech f on f.uid=users.id left join participant_setup setup on setup.uid=users.id where kind!='deleted'"), "rooms": t.All("select * from rooms"), "members": t.All("select * from members"), "boards": t.All("select * from boards order by notice desc,room,id"), "speech": s.Speech.Status(), "errors": t.All("select j.id,u.name,j.error from jobs j join users u on u.id=j.uid where state='failed' and j.error<>'' and u.kind!='deleted' order by j.id desc limit 6")}
+		logAudit := t.All("select id,at,uid,name,kind,section,lim,job from log_access_audit order by id desc limit 30")
+		return store.Obj{"avatarPresets": s.avatarPresets(), "retention": t.One("select * from retention"), "mcp": mcpState, "serverLogs": serverLogs, "logAudit": logAudit, "database": filepath.Join(s.Dir, "room.db"), "voices": s.Speech.VoiceList(), "pushDevices": devices, "running": running, "status": status, "config": t.One("select * from config"), "users": t.All("select f.rate as free_rate,f.credit as free_credit, setup.app,setup.contacted,setup.replied,id,name,kind,timeout_min,voice,(select version from avatars where uid=users.id) as avatar,url,model,prompt,history,budget,vision,active,leader,log_access,hash is not null as issued,exists(select 1 from key_copies where uid=users.id) as copyable from users left join free_speech f on f.uid=users.id left join participant_setup setup on setup.uid=users.id where kind!='deleted'"), "rooms": t.All("select * from rooms"), "members": t.All("select * from members"), "boards": t.All("select * from boards order by notice desc,room,id"), "speech": s.Speech.Status(), "errors": t.All("select j.id,u.name,j.error from jobs j join users u on u.id=j.uid where state='failed' and j.error<>'' and u.kind!='deleted' order by j.id desc limit 6")}
 	case "listen":
 		base := ""
 		if in.Str("proxy") == "1" {
@@ -186,7 +187,8 @@ func (s *Server) manage(t store.Tx, p string, in store.Obj) any {
 			}
 		}
 		leader := kind != "human" && in.Flag("leader")
-		t.Run("update users set kind=?,timeout_min=?,name=?,voice=?,url=?,secret=?,model=?,prompt=?,history=?,budget=?,vision=?,leader=? where id=?", kind, minutes, name, in.Str("voice"), endpoint, secret, in.Str("model"), in.Str("prompt"), min(500, max(0, in.Num("history"))), min(1000000, max(128, in.Num("budget"))), in.Flag("vision"), leader, id)
+		logAccess := kind != "human" && in.Flag("log_access")
+		t.Run("update users set kind=?,timeout_min=?,name=?,voice=?,url=?,secret=?,model=?,prompt=?,history=?,budget=?,vision=?,leader=?,log_access=? where id=?", kind, minutes, name, in.Str("voice"), endpoint, secret, in.Str("model"), in.Str("prompt"), min(500, max(0, in.Num("history"))), min(1000000, max(128, in.Num("budget"))), in.Flag("vision"), leader, logAccess, id)
 		if _, ok := in["free_rate"]; ok {
 			rate := in.Num("free_rate")
 			store.Require(kind != "human" && (rate != 0 || fmt.Sprint(in["free_rate"]) == "0"), 400, "자유발언 설정을 확인하세요")
@@ -217,7 +219,7 @@ func (s *Server) manage(t store.Tx, p string, in store.Obj) any {
 		t.Run("delete from avatars where uid=?", id)
 		t.Run("delete from key_copies where uid=?", id)
 		// Keep a non-login author record so history never joins to a reused alias.
-		t.Run("update users set name=name||' (삭제됨 #'||id||')',kind='deleted',hash=null,active=0,leader=0,secret='',url='',voice='',model='',prompt='',history=0,budget=0,vision=0 where id=?", id)
+		t.Run("update users set name=name||' (삭제됨 #'||id||')',kind='deleted',hash=null,active=0,leader=0,log_access=0,secret='',url='',voice='',model='',prompt='',history=0,budget=0,vision=0 where id=?", id)
 	case "issue", "revoke":
 		s.Room.Polling.Reset(id)
 		store.Require(t.One("select id from users where id=? and kind!='deleted'", id) != nil, 404, "등록 정보 없음")

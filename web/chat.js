@@ -646,11 +646,32 @@ function loadPhoto(img) {
   return pending;
 }
 
+function paintReactions(el, m) {
+  for (const [kind, count] of [["like", m.likes || 0], ["dislike", m.dislikes || 0]]) {
+    const btn = el.querySelector('.react-btn[data-reaction="' + kind + '"]');
+    if (!btn) continue;
+    const active = m.my_reaction === kind;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+    const badge = btn.querySelector(".react-count");
+    if (badge) badge.textContent = count > 0 ? String(count) : "";
+  }
+}
+
 function message(m) {
   let el = document.createElement("article"),
-    mine = m.uid == me.id;
+    mine = m.uid == me.id,
+    isAgentMsg = m.kind != "human",
+    canDelete = !isAgent() && mine && Boolean(m.deletable);
   messageData.set(el, m);
   el.className = mine ? "mine" : "";
+  const showActions = Boolean(m.text) || isAgentMsg || canDelete;
+  const reactBtns = isAgentMsg
+    ? '<button class="react-btn like-btn" data-reaction="like" title="좋아요" aria-label="좋아요" aria-pressed="false"' +
+      (isAgent() ? " disabled" : "") + '>' + icon("thumbUp") + '<span class="react-count"></span></button>' +
+      '<button class="react-btn dislike-btn" data-reaction="dislike" title="싫어요" aria-label="싫어요" aria-pressed="false"' +
+      (isAgent() ? " disabled" : "") + '>' + icon("thumbDown") + '<span class="react-count"></span></button>'
+    : "";
   el.innerHTML =
     chatAvatar(m) +
     '<div><div class="by">' +
@@ -663,15 +684,21 @@ function message(m) {
     (m.image_expired ? '<small class="expired-image">보관 기간이 만료된 이미지입니다.</small>' : "") +
     (m.image ? '<img class="photo" alt="첨부 이미지">' : "") +
     (m.text ? '<div class="copy markdown">' + markdown.render(m.text) + "</div>" : "") +
-    (m.text
-      ? '<div class="msg-actions"><button class="copy-btn" title="원문 복사" aria-label="원문 복사">' +
-        icon("copy") + "</button>" +
-        (!isAgent() && m.kind != "human"
+    (showActions
+      ? '<div class="msg-actions">' +
+        (m.text ? '<button class="copy-btn" title="원문 복사" aria-label="원문 복사">' + icon("copy") + "</button>" : "") +
+        reactBtns +
+        (!isAgent() && isAgentMsg && m.text
           ? '<button class="read" title="소리 내어 읽기" aria-label="소리 내어 읽기">' + icon("audio") + "</button>"
-          : "") + "</div>"
+          : "") +
+        (canDelete
+          ? '<button class="delete-btn" title="메시지 삭제" aria-label="메시지 삭제">' + icon("trash") + "</button>"
+          : "") +
+        "</div>"
       : "") +
     "</div>";
   paintAvatars(el);
+  if (isAgentMsg) paintReactions(el, m);
   if (m.image) photoObserver.observe(el.querySelector(".photo"));
   const copy = el.querySelector(".copy-btn");
   if (copy) copy.onclick = async () => {
@@ -682,6 +709,43 @@ function message(m) {
       modal("원문 복사", '<textarea readonly rows="8" id="copy-text"></textarea>');
       $("copy-text").value = m.text;
       $("copy-text").select();
+    }
+  };
+  if (!isAgent() && isAgentMsg) {
+    el.querySelectorAll(".react-btn").forEach((btn) => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          const res = await api("messages/react", {
+            room: m.room,
+            message: m.id,
+            reaction: btn.dataset.reaction,
+          });
+          m.likes = res.likes;
+          m.dislikes = res.dislikes;
+          m.my_reaction = res.my_reaction || "";
+          m.reactions = res.reactions;
+          paintReactions(el, m);
+        } catch (err) {
+          notify(err.message);
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    });
+  }
+  const delBtn = el.querySelector(".delete-btn");
+  if (delBtn) delBtn.onclick = async () => {
+    if (!confirm("이 메시지를 삭제할까요?")) return;
+    delBtn.disabled = true;
+    try {
+      await api("messages/delete", { room: m.room, message: m.id });
+      el.remove();
+      notify("메시지를 삭제했습니다.");
+    } catch (err) {
+      notify(err.message);
+      if (err.message.includes("이미 확인")) delBtn.remove();
+      else delBtn.disabled = false;
     }
   };
   let read = el.querySelector(".read");
@@ -721,6 +785,15 @@ async function poll() {
       turns = new Map(status.turns.map(t => [t.uid, clock(t.started_ms, t.estimate_ms)]));
       pollCycles = new Map((status.polls || []).map(p => [p.uid, clock(p.checked_ms, p.interval_ms)]));
       paintTurns();
+      if (status.agent_read_id > 0) {
+        timelineNode.querySelectorAll("article.mine .delete-btn").forEach((btn) => {
+          const item = messageData.get(btn.closest("article"));
+          if (item && item.id <= status.agent_read_id) {
+            item.deletable = false;
+            btn.remove();
+          }
+        });
+      }
     }
     if (!activeBoard) $("talk").hidden = isAgent() && !(me.leader && canEarlyFinish(d));
     $("talk").innerHTML =

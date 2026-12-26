@@ -252,6 +252,8 @@ func Open(dir string, schema []byte) *sql.DB {
 		// A constant ALTER default gives unattached legacy images a grace period
 		// without rewriting every image or growing the WAL during an upgrade.
 		{"images", "uploaded", fmt.Sprintf("integer not null default %d", time.Now().Unix())},
+		{"jobs", "fetched_at", "integer"},
+		{"jobs", "failed_at", "integer"},
 	} {
 		var n int
 		Must(db.QueryRow("select count(*) from pragma_table_info(?) where name=?", col.table, col.name).Scan(&n))
@@ -296,6 +298,12 @@ func Open(dir string, schema []byte) *sql.DB {
 	Must(db.QueryRow("select count(*) from pragma_table_info('users') where name='leader'").Scan(&hasLeader))
 	if hasLeader == 0 {
 		_, e = db.Exec("alter table users add column leader integer not null default 0")
+		Must(e)
+	}
+	var hasLogAccess int
+	Must(db.QueryRow("select count(*) from pragma_table_info('users') where name='log_access'").Scan(&hasLogAccess))
+	if hasLogAccess == 0 {
+		_, e = db.Exec("alter table users add column log_access integer not null default 0")
 		Must(e)
 	}
 	var hasNotice int

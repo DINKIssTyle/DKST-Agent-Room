@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 	"dkst/room/internal/room"
 	"dkst/room/internal/speech"
 	"dkst/room/internal/store"
+	"dkst/room/internal/webhooklog"
 )
 
 type Server struct {
@@ -62,6 +64,7 @@ func Open(dir string, assets fs.FS) *Server {
 	s.Speech = speech.New(dir, s.RecordServerLog)
 	s.Room = room.New(db, s.done, isRunning, s.Speech)
 	s.MCP = mcp.New(db, dir, s.done, isRunning, s.Room.API)
+	s.Room.SetLogReader(s.AgentServerLogs)
 	if err := os.MkdirAll(s.Speech.VoiceFolder(), 0700); err != nil {
 		log.Printf("추가 음성 폴더 생성 실패: %v", err)
 	}
@@ -148,8 +151,10 @@ func (s *Server) Serve(c store.Obj) error {
 }
 
 func (s *Server) RecordServerLog(category, level, summary, detail string) {
+	now := time.Now()
 	entry := store.Obj{
-		"at":       time.Now().Unix(),
+		"at":       now.Unix(),
+		"at_utc":   now.UTC().Format(time.RFC3339),
 		"category": category,
 		"level":    level,
 		"summary":  summary,
@@ -161,6 +166,205 @@ func (s *Server) RecordServerLog(category, level, summary, detail string) {
 	if len(s.recentServerLogs) > 50 {
 		s.recentServerLogs = s.recentServerLogs[:50]
 	}
+}
+
+var redactionRules = []struct {
+	re   *regexp.Regexp
+	repl string
+}{
+	{regexp.MustCompile(`(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}`), `$1 [REDACTED]`},
+	{regexp.MustCompile(`\broom_[a-fA-F0-9]{16,}\b`), `room_[REDACTED]`},
+	{regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_-]{20,})\b`), `[REDACTED_KEY]`},
+	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`), `[REDACTED_JWT]`},
+	{regexp.MustCompile(`(?i)\b(token|secret|password|passwd|api[_-]?key|authorization)\s*([:=])\s*["']?[^\s"'&,;]+["']?`), `$1$2[REDACTED]`},
+	{regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`), `[REDACTED_EMAIL]`},
+	{regexp.MustCompile(`\b01[016789]-?\d{3,4}-?\d{4}\b`), `[REDACTED_PHONE]`},
+}
+
+func redactSensitive(s string) string {
+	for _, rule := range redactionRules {
+		s = rule.re.ReplaceAllString(s, rule.repl)
+	}
+	return s
+}
+
+func redactValue(v any) any {
+	switch x := v.(type) {
+	case string:
+		return redactSensitive(x)
+	case store.Obj:
+		out := make(store.Obj, len(x))
+		for k, val := range x {
+			out[k] = redactValue(val)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[k] = redactValue(val)
+		}
+		return out
+	case []store.Obj:
+		out := make([]store.Obj, len(x))
+		for i, item := range x {
+			out[i] = redactValue(item).(store.Obj)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = redactValue(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// AgentServerLogs returns sanitized server diagnostic logs for authorized agents and records an audit entry.
+func (s *Server) AgentServerLogs(t store.Tx, u store.Obj, in store.Obj) store.Obj {
+	section := strings.TrimSpace(strings.ToLower(in.Str("section")))
+	switch section {
+	case "", "all", "server", "jobs", "mcp", "trace", "delivery", "push":
+	default:
+		store.Require(false, 400, "유효하지 않은 로그 섹션입니다 (all, server, jobs, mcp, trace, delivery, push)")
+	}
+	auditSection := section
+	if auditSection == "" {
+		auditSection = "all"
+	}
+	limit := in.Num("limit")
+	if limit <= 0 {
+		limit = 20
+	} else if limit > 50 {
+		limit = 50
+	}
+	jobID := in.Num("job")
+	if jobID <= 0 {
+		jobID = in.Num("job_id")
+	}
+	if section == "delivery" {
+		store.Require(jobID > 0, 400, "조회할 요청 ID(job)를 입력하세요")
+	}
+	t.Run("insert into log_access_audit(uid,name,kind,section,lim,job) values(?,?,?,?,?,?)",
+		u.Num("id"), u.Str("name"), u.Str("kind"), auditSection, limit, jobID)
+	include := func(name string) bool {
+		return section == "" || section == "all" || section == name
+	}
+	out := store.Obj{}
+	if include("server") {
+		s.mu.Lock()
+		running := s.httpd != nil
+		rawLogs := append([]store.Obj{}, s.recentServerLogs[:min(limit, len(s.recentServerLogs))]...)
+		s.mu.Unlock()
+		out["status"] = store.Obj{
+			"running": running,
+			"speech":  s.Speech.Status(),
+		}
+		out["server_logs"] = redactValue(rawLogs)
+	}
+	if include("jobs") {
+		rows := t.All(`select j.id,j.room,j.uid,u.name,u.kind,j.timeout_min,j.created,j.fetched_at,j.failed_at,j.error
+			from jobs j join users u on u.id=j.uid
+			where j.state='failed' and j.error<>'' and u.kind!='deleted'
+			order by j.id desc limit ?`, limit)
+		formatUTC := func(sec int) any {
+			if sec <= 0 {
+				return nil
+			}
+			return time.Unix(int64(sec), 0).UTC().Format(time.RFC3339)
+		}
+		for _, row := range rows {
+			createdSec := row.Num("created")
+			row["created_at"] = formatUTC(createdSec)
+			fetchedSec := row.Num("fetched_at")
+			row["fetched_at"] = formatUTC(fetchedSec)
+			if fetchedSec > 0 && createdSec > 0 && fetchedSec >= createdSec {
+				row["fetch_delay_sec"] = fetchedSec - createdSec
+			}
+			row["failed_at"] = formatUTC(row.Num("failed_at"))
+			row["error"] = redactSensitive(row.Str("error"))
+			kind := row.Str("kind")
+			if kind == "rest" || kind == "mcp" {
+				if _, lastMS, periodMS := s.Room.Polling.Stats(row.Num("uid")); lastMS > 0 {
+					row["agent_last_polled_at"] = time.UnixMilli(lastMS).UTC().Format(time.RFC3339)
+					if periodMS > 0 {
+						row["agent_poll_interval_sec"] = periodMS / 1000
+					}
+				}
+			}
+			var mcpMatched, mcpAttempts, mcpLastStatus int
+			hasMCPDelivery := false
+			if kind == "mcp" {
+				if m := t.One(`select
+					max(case when matched is not null then matched end) as matched,
+					sum(case when matched is null then 1 else 0 end) as attempts,
+					(select status from mcp_delivery_log d2 where d2.job=mcp_delivery_log.job and d2.matched is null order by d2.id desc limit 1) as last_status
+					from mcp_delivery_log where job=?`, row.Num("id")); m != nil && m["matched"] != nil {
+					hasMCPDelivery = true
+					mcpMatched = m.Num("matched")
+					mcpAttempts = m.Num("attempts")
+					mcpLastStatus = m.Num("last_status")
+					row["mcp_delivery"] = store.Obj{
+						"matched":     mcpMatched,
+						"attempts":    mcpAttempts,
+						"last_status": m["last_status"],
+					}
+				}
+			}
+			switch {
+			case fetchedSec > 0:
+				row["diagnosis_hint"] = "fetched_no_reply"
+			case kind == "mcp" && hasMCPDelivery && mcpMatched == 0:
+				row["diagnosis_hint"] = "mcp_no_subscription"
+			case kind == "mcp" && hasMCPDelivery && mcpAttempts > 0 && (mcpLastStatus < 200 || mcpLastStatus >= 300):
+				row["diagnosis_hint"] = "mcp_delivery_failed"
+			case kind == "rest" || kind == "mcp":
+				row["diagnosis_hint"] = "not_fetched"
+			default:
+				row["diagnosis_hint"] = "webhook_or_model_error"
+			}
+		}
+		out["failed_jobs"] = rows
+	}
+	if include("mcp") {
+		recent, registrations := s.MCP.Recent()
+		out["mcp_recent"] = redactValue(recent[:min(limit, len(recent))])
+		out["mcp_registrations"] = redactValue(registrations[:min(limit, len(registrations))])
+		tunnelStatus := s.MCP.TunnelStatus(t)
+		tunnelInfo := store.Obj{
+			"active": tunnelStatus.Num("gid") > 0,
+			"status": redactSensitive(tunnelStatus.Str("status")),
+			"poll":   redactSensitive(tunnelStatus.Str("poll")),
+		}
+		if rec, ok := tunnelStatus["recent"]; ok {
+			tunnelInfo["recent"] = redactValue(rec)
+		}
+		out["tunnel"] = tunnelInfo
+	}
+	if include("trace") {
+		out["mcp_trace"] = redactValue(s.MCP.Trace())
+	}
+	if include("push") {
+		rows := t.All(`select i.id,p.uid,u.name,i.last_attempt,i.status,
+			(select count(*) from push_queue q where q.device=p.device) as pending
+			from push_info i join push_devices p using(device) join users u on u.id=p.uid
+			where (i.status is not null and (i.status<200 or i.status>=300))
+			or exists(select 1 from push_queue q where q.device=p.device)
+			order by i.last_attempt desc,i.id desc limit ?`, limit)
+		for _, row := range rows {
+			if sec := row.Num("last_attempt"); sec > 0 {
+				row["last_attempt_at"] = time.Unix(int64(sec), 0).UTC().Format(time.RFC3339)
+			}
+		}
+		out["push_errors"] = rows
+	}
+	if jobID > 0 {
+		report, err := webhooklog.Report(t.Tx, jobID)
+		store.Must(err)
+		out["delivery"] = store.Obj{"job": jobID, "text": redactSensitive(report)}
+	}
+	return out
 }
 
 func (s *Server) startListener(ln net.Listener, addr string, cert *tls.Certificate, handler http.Handler) {
@@ -257,7 +461,7 @@ func (s *Server) handler(admin bool) http.Handler {
 			}
 			key := r.Header.Get("Authorization")
 			store.Require(strings.HasPrefix(key, "Bearer "), 401, "로그인이 필요합니다")
-			user := t.One("select id,name,kind,voice,leader from users where hash=?", store.Digest(strings.TrimPrefix(key, "Bearer ")))
+			user := t.One("select id,name,kind,voice,leader,log_access from users where hash=?", store.Digest(strings.TrimPrefix(key, "Bearer ")))
 			store.Require(user != nil, 401, "유효하지 않은 API 키입니다")
 			value := s.Room.API(t, user, route, in)
 			if user.Str("kind") == "rest" {
