@@ -64,6 +64,44 @@ function deviceSpeechText(copy) {
   return /[\p{L}\p{N}]/u.test(text) ? text : "";
 }
 
+async function speechBuffer(context, v) {
+  const bytes = Uint8Array.from(atob(v.pcm), c => c.charCodeAt(0)).buffer;
+  let data;
+  if (v.format === "s16") data = Float32Array.from(new Int16Array(bytes), x => x / 32767);
+  else if (v.format === "mulaw") data = Float32Array.from(new Int8Array(bytes),
+    x => Math.sign(x) * (256 ** (Math.abs(x) / 127) - 1) / 255);
+  else data = new Float32Array(bytes);
+
+  // BufferSource can use linear interpolation at playback time, which mirrors
+  // high frequencies into the output. Decode float WAV at the device rate first.
+  if (v.rate !== context.sampleRate) {
+    const wav = new ArrayBuffer(44 + data.byteLength);
+    const header = new DataView(wav);
+    header.setUint32(0, 0x52494646); // RIFF
+    header.setUint32(4, wav.byteLength - 8, true);
+    header.setUint32(8, 0x57415645); // WAVE
+    header.setUint32(12, 0x666d7420); // fmt
+    header.setUint32(16, 16, true);
+    header.setUint16(20, 3, true); // IEEE float
+    header.setUint16(22, 1, true);
+    header.setUint32(24, v.rate, true);
+    header.setUint32(28, v.rate * 4, true);
+    header.setUint16(32, 4, true);
+    header.setUint16(34, 32, true);
+    header.setUint32(36, 0x64617461); // data
+    header.setUint32(40, data.byteLength, true);
+    new Float32Array(wav, 44).set(data);
+    try {
+      return await context.decodeAudioData(wav);
+    } catch {
+      // Some browsers cannot decode floating-point WAV. Keep PCM playback available.
+    }
+  }
+  const buf = context.createBuffer(1, data.length, v.rate);
+  buf.copyToChannel(data, 0);
+  return buf;
+}
+
 function queueSpeech(m, btn, manual = false) {
   if (manual && speechButton === btn) {
     stopSpeech();
@@ -92,14 +130,8 @@ function queueSpeech(m, btn, manual = false) {
       const v = await api("tts", { room, id: m.id, quality: preferences.quality });
       if (!current()) return;
       if (v.skipped) return;
-      const bytes = Uint8Array.from(atob(v.pcm), c => c.charCodeAt(0)).buffer;
-      let data;
-      if (v.format === "s16") data = Float32Array.from(new Int16Array(bytes), x => x / 32767);
-      else if (v.format === "mulaw") data = Float32Array.from(new Int8Array(bytes),
-        x => Math.sign(x) * (256 ** (Math.abs(x) / 127) - 1) / 255);
-      else data = new Float32Array(bytes);
-      const buf = audioContext.createBuffer(1, data.length, v.rate);
-      buf.copyToChannel(data, 0);
+      const buf = await speechBuffer(audioContext, v);
+      if (!current()) return;
       const src = audioContext.createBufferSource();
       src.buffer = buf;
       src.connect(audioContext.destination);
